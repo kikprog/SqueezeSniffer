@@ -62,13 +62,22 @@ fn matches_search(name: &str, search: &str) -> bool {
     search.is_empty() || name.to_lowercase().contains(search)
 }
 
-/// Cell color, faded when a name search is active and this leaf does not match.
-fn leaf_color(node: &Node, dark: bool, search: &str) -> Color32 {
-    let base = if node.is_dir { folder_cell(dark) } else { node_color(node) };
-    if node.is_dir || matches_search(&node.name, search) {
+/// True when this node (or, for a folder, any descendant) matches the active search.
+fn node_matched(node: &Node, search: &str) -> bool {
+    if search.is_empty() {
+        true
+    } else if node.is_dir {
+        node.children.iter().any(|c| node_matched(c, search))
+    } else {
+        matches_search(&node.name, search)
+    }
+}
+
+fn dim_if(base: Color32, matched: bool) -> Color32 {
+    if matched {
         base
     } else {
-        base.gamma_multiply(0.28)
+        base.gamma_multiply(0.26)
     }
 }
 
@@ -138,8 +147,11 @@ pub fn draw(
     trail: &mut Vec<usize>,
     picked: &mut Option<Vec<usize>>,
 ) {
+    let matched = node_matched(node, search);
+    let base_color = if node.is_dir { folder_cell(dark) } else { node_color(node) };
+
     if rect.width() < MIN_SIZE || rect.height() < MIN_SIZE {
-        painter.rect_filled(rect, Rounding::ZERO, leaf_color(node, dark, search));
+        painter.rect_filled(rect, Rounding::ZERO, dim_if(base_color, matched));
         return;
     }
 
@@ -158,11 +170,11 @@ pub fn draw(
     }
 
     let is_leaf = !node.is_dir || node.children.is_empty();
-    let expand = !is_leaf && depth < max_depth;
+    // When searching, expand matched folders past the depth limit to reveal the matches.
+    let expand = !is_leaf && (depth < max_depth || (!search.is_empty() && matched));
 
     if !expand {
-        let matched = node.is_dir || matches_search(&node.name, search);
-        let col = leaf_color(node, dark, search);
+        let col = dim_if(base_color, matched);
         painter.rect_filled(rect, Rounding::same(2.0), col);
         painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0, Color32::from_black_alpha(70)));
         if matched {
