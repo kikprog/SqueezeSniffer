@@ -22,6 +22,11 @@
 # Portable runtime config written next to the exe
 squeezesniffer_recent.json
 
+# Generated CLI report sidecars
+*.report.json
+*.budget.json
+*.diff.json
+
 # IDE / editor
 /.idea
 *.iml

@@ -6,6 +6,7 @@ mod logo;
 mod model;
 mod pak;
 mod ranged_reader;
+mod report;
 mod scan;
 mod treemap;
 
@@ -131,6 +132,71 @@ fn main() -> anyhow::Result<()> {
             let out = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: --screenshot-start <out.png>"))?;
             run_gui(None, Some(out.clone()), Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
+        Some("report") => {
+            let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: report <apk> [--top N] [--json <path>]"))?;
+            let top = flag_value(&args, "--top").and_then(|v| v.parse().ok()).unwrap_or(20);
+            let a = scan::analyze(apk)?;
+            let r = report::build_report(&file_name(apk), &a.files, top);
+            report::print_report(&r);
+            let path = flag_value(&args, "--json").unwrap_or_else(|| default_json(apk, "report"));
+            std::fs::write(&path, serde_json::to_string_pretty(&r)?)?;
+            println!("\nwrote {path}");
+        }
+        Some("budget") => {
+            let apk = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("usage: budget <apk> --max <SIZE> [--max-type <type>=<SIZE> ...]"))?;
+            let max_total = match flag_value(&args, "--max") {
+                Some(v) => Some(report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --max value: {v}"))?),
+                None => None,
+            };
+            let mut max_type = Vec::new();
+            for spec in flag_values(&args, "--max-type") {
+                let (cat, size) = spec
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--max-type expects <type>=<SIZE>, got '{spec}'"))?;
+                let sz = report::parse_size(size).ok_or_else(|| anyhow::anyhow!("bad size in --max-type: {size}"))?;
+                max_type.push((cat.to_string(), sz));
+            }
+            let a = scan::analyze(apk)?;
+            let r = report::build_report(&file_name(apk), &a.files, 20);
+            report::print_report(&r);
+            let path = flag_value(&args, "--json").unwrap_or_else(|| default_json(apk, "budget"));
+            std::fs::write(&path, serde_json::to_string_pretty(&r)?)?;
+            println!("\nwrote {path}");
+            let violations = report::check_budget(&r, &report::Budget { max_total, max_type });
+            if violations.is_empty() {
+                println!("budget OK");
+            } else {
+                for v in &violations {
+                    eprintln!("OVER BUDGET: {v}");
+                }
+                std::process::exit(1);
+            }
+        }
+        Some("diff") => {
+            let before = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("usage: diff <before.apk> <after.apk> [--fail-over <SIZE>] [--top N]"))?;
+            let after = args
+                .get(3)
+                .ok_or_else(|| anyhow::anyhow!("usage: diff <before.apk> <after.apk> [--fail-over <SIZE>] [--top N]"))?;
+            let top = flag_value(&args, "--top").and_then(|v| v.parse().ok()).unwrap_or(15);
+            let ba = scan::analyze(before)?;
+            let aa = scan::analyze(after)?;
+            let dr = report::build_diff_report(&file_name(before), &ba.files, &file_name(after), &aa.files, top);
+            report::print_diff_report(&dr);
+            let path = flag_value(&args, "--json").unwrap_or_else(|| format!("{}_vs_{}.diff.json", stem(before), stem(after)));
+            std::fs::write(&path, serde_json::to_string_pretty(&dr)?)?;
+            println!("\nwrote {path}");
+            if let Some(v) = flag_value(&args, "--fail-over") {
+                let limit = report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --fail-over value: {v}"))?;
+                if dr.net_delta > limit as i64 {
+                    eprintln!("FAIL: net growth {} exceeds --fail-over {v}", treemap::human(dr.net_delta.max(0) as u64));
+                    std::process::exit(1);
+                }
+            }
+        }
         Some(path) => {
             let a = scan::analyze(path)?;
             print_summary(&a);
@@ -140,6 +206,29 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn flag_values(args: &[String], name: &str) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == name)
+        .filter_map(|(i, _)| args.get(i + 1).cloned())
+        .collect()
+}
+
+fn stem(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "out".into())
+}
+
+fn default_json(apk: &str, kind: &str) -> String {
+    format!("{}.{}.json", stem(apk), kind)
 }
 
 // ---------- CLI summary ----------
