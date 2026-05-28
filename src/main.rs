@@ -74,8 +74,62 @@ fn check_latest() -> VersionStatus {
     }
 }
 
+/// The release binary is a GUI-subsystem app (no console flash), so when run as a CLI from an
+/// existing terminal its stdout is not connected. Re-attach to the parent console for the
+/// headless commands. No-op when stdout is already redirected (pipe/file, e.g. CI) or when there
+/// is no parent console (double-clicked).
+#[cfg(windows)]
+fn attach_parent_console() {
+    use std::os::raw::c_void;
+    type Handle = *mut c_void;
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6; // -10
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // -11
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // -12
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_RW: u32 = 0x0000_0003;
+    const OPEN_EXISTING: u32 = 3;
+    extern "system" {
+        fn GetStdHandle(which: u32) -> Handle;
+        fn SetStdHandle(which: u32, h: Handle) -> i32;
+        fn AttachConsole(pid: u32) -> i32;
+        fn CreateFileW(name: *const u16, access: u32, share: u32, sec: *mut c_void, disp: u32, flags: u32, template: Handle) -> Handle;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    unsafe {
+        let invalid = usize::MAX as Handle;
+        let existing = GetStdHandle(STD_OUTPUT_HANDLE);
+        if !existing.is_null() && existing != invalid {
+            return; // already connected (terminal or redirected) - leave it alone
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return; // no parent console (double-clicked)
+        }
+        let out = wide("CONOUT$");
+        let h = CreateFileW(out.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_RW, std::ptr::null_mut(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if !h.is_null() && h != invalid {
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+            SetStdHandle(STD_ERROR_HANDLE, h);
+        }
+        let inp = wide("CONIN$");
+        let hi = CreateFileW(inp.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_RW, std::ptr::null_mut(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if !hi.is_null() && hi != invalid {
+            SetStdHandle(STD_INPUT_HANDLE, hi);
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    {
+        let console_cmd = matches!(args.get(1).map(|s| s.as_str()), Some("--pack") | Some("--logos"))
+            || args.get(1).map_or(false, |s| !s.starts_with("--"));
+        if console_cmd {
+            attach_parent_console();
+        }
+    }
     match args.get(1).map(|s| s.as_str()) {
         Some("--logos") => {
             for (v, name) in [(0u8, "logo_a.png"), (1, "logo_b.png"), (2, "logo_c.png")] {
