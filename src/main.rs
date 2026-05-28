@@ -626,7 +626,9 @@ impl SqueezeApp {
                     ui.label("Min");
                     ui.add(egui::Slider::new(&mut min_kb, 0..=2048).suffix(" KB"))
                         .on_hover_text("hide files smaller than this");
-                    ui.separator();
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Font");
                     ui.add(egui::Slider::new(&mut self.font_size, 7.0..=18.0).fixed_decimals(0));
                     ui.separator();
