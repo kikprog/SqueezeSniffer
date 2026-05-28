@@ -14,6 +14,65 @@ use eframe::egui;
 const DIFF_THRESHOLD: u64 = 16 * 1024; // deltas under this count as "unchanged"
 const RELEASES_URL: &str = "https://github.com/kikprog/SqueezeSniffer/releases";
 
+#[derive(Clone)]
+enum VersionStatus {
+    Checking,
+    Latest,
+    Update(String),
+    Unknown,
+}
+
+fn parse_ver(s: &str) -> Vec<u64> {
+    s.trim()
+        .trim_start_matches('v')
+        .split('.')
+        .map(|seg| seg.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .filter_map(|d| d.parse::<u64>().ok())
+        .collect()
+}
+
+fn fetch_latest_tag() -> Option<String> {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args([
+        "-sSL",
+        "--max-time",
+        "6",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: SqueezeSniffer",
+        "https://api.github.com/repos/kikprog/SqueezeSniffer/releases/latest",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash from the GUI app
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    json.get("tag_name")?.as_str().map(|s| s.to_string())
+}
+
+fn check_latest() -> VersionStatus {
+    match fetch_latest_tag() {
+        Some(tag) => {
+            let cur = parse_ver(env!("CARGO_PKG_VERSION"));
+            let latest = parse_ver(&tag);
+            if latest.is_empty() {
+                VersionStatus::Unknown
+            } else if latest > cur {
+                VersionStatus::Update(tag)
+            } else {
+                VersionStatus::Latest
+            }
+        }
+        None => VersionStatus::Unknown,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -196,6 +255,8 @@ struct SqueezeApp {
     error: Option<String>,
     screenshot: Option<ScreenshotJob>,
     config: config::Config,
+    version_status: std::sync::Arc<std::sync::Mutex<VersionStatus>>,
+    version_checked: bool,
 }
 
 struct ScreenshotJob {
@@ -224,6 +285,13 @@ impl SqueezeApp {
             config.theme = t;
         }
         let max_depth = std::env::var("SS_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(3);
+        let forced = std::env::var("SS_STATUS").ok();
+        let version_status = std::sync::Arc::new(std::sync::Mutex::new(match forced.as_deref() {
+            Some("latest") => VersionStatus::Latest,
+            Some("update") => VersionStatus::Update("v9.9.9".to_string()),
+            Some("unknown") => VersionStatus::Unknown,
+            _ => VersionStatus::Checking,
+        }));
         Self {
             analysis,
             diff,
@@ -233,6 +301,8 @@ impl SqueezeApp {
             error: None,
             screenshot: screenshot.map(|out| ScreenshotJob { out, frame: 0, requested: false }),
             config,
+            version_status,
+            version_checked: forced.is_some(),
         }
     }
 
@@ -316,7 +386,7 @@ fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
-fn version_label(ui: &mut egui::Ui) {
+fn version_label(ui: &mut egui::Ui, status: &VersionStatus) {
     let text = egui::RichText::new(concat!("SqueezeSniffer  v", env!("CARGO_PKG_VERSION"))).strong();
     let resp = ui
         .add(egui::Label::new(text).selectable(false).sense(egui::Sense::click()))
@@ -325,6 +395,44 @@ fn version_label(ui: &mut egui::Ui) {
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES_URL));
     }
+    enum Mark {
+        Check,
+        Arrow,
+        Dot,
+    }
+    let cur = env!("CARGO_PKG_VERSION");
+    let (color, mark, tip): (egui::Color32, Mark, String) = match status {
+        VersionStatus::Checking => (egui::Color32::from_gray(150), Mark::Dot, "Checking for updates\u{2026}".to_string()),
+        VersionStatus::Latest => (egui::Color32::from_rgb(70, 195, 110), Mark::Check, format!("Up to date (latest release, v{cur})")),
+        VersionStatus::Update(v) => (egui::Color32::from_rgb(230, 185, 50), Mark::Arrow, format!("Update available: {v} (you have v{cur})")),
+        VersionStatus::Unknown => (egui::Color32::from_gray(120), Mark::Dot, "Couldn't check for updates (offline, or repo still private)".to_string()),
+    };
+    let h = 15.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(h + 2.0, h), egui::Sense::hover());
+    let painter = ui.painter();
+    let c = rect.center();
+    let r = h * 0.5;
+    painter.circle_filled(c, r, color);
+    let stroke = egui::Stroke::new((h * 0.11).max(1.5), egui::Color32::WHITE);
+    match mark {
+        Mark::Check => {
+            let p1 = c + egui::vec2(-r * 0.45, r * 0.02);
+            let p2 = c + egui::vec2(-r * 0.10, r * 0.38);
+            let p3 = c + egui::vec2(r * 0.50, -r * 0.42);
+            painter.line_segment([p1, p2], stroke);
+            painter.line_segment([p2, p3], stroke);
+        }
+        Mark::Arrow => {
+            let top = c + egui::vec2(0.0, -r * 0.5);
+            painter.line_segment([c + egui::vec2(0.0, r * 0.5), top], stroke);
+            painter.line_segment([top, c + egui::vec2(-r * 0.42, -r * 0.05)], stroke);
+            painter.line_segment([top, c + egui::vec2(r * 0.42, -r * 0.05)], stroke);
+        }
+        Mark::Dot => {
+            painter.circle_filled(c, r * 0.34, egui::Color32::WHITE);
+        }
+    }
+    resp.on_hover_text(tip);
 }
 
 fn human_delta(d: i64) -> String {
@@ -355,6 +463,18 @@ fn theme_combo(ui: &mut egui::Ui, config: &mut config::Config) {
 impl eframe::App for SqueezeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dark = apply_theme(ctx, &self.config.theme);
+        if !self.version_checked {
+            self.version_checked = true;
+            let st = self.version_status.clone();
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let r = check_latest();
+                if let Ok(mut g) = st.lock() {
+                    *g = r;
+                }
+                ctx2.request_repaint();
+            });
+        }
         if self.diff.is_some() {
             self.show_diff(ctx, dark);
         } else {
@@ -366,6 +486,7 @@ impl eframe::App for SqueezeApp {
 
 impl SqueezeApp {
     fn show_single(&mut self, ctx: &egui::Context, dark: bool) {
+        let vstatus = self.version_status.lock().map(|g| g.clone()).unwrap_or(VersionStatus::Unknown);
         let mut open_path: Option<String> = None;
         let mut do_close = false;
         let mut do_compare = false;
@@ -443,7 +564,7 @@ impl SqueezeApp {
                     }
                 }
                 ui.separator();
-                version_label(ui);
+                version_label(ui, &vstatus);
             });
         });
 
