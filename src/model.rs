@@ -175,6 +175,53 @@ pub fn group_assets(node: &Node) -> Node {
     }
 }
 
+/// Legend category key for a file extension (matches `treemap::legend` labels).
+pub fn category_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "uexp" => "uexp",
+        "ubulk" | "uptnl" => "ubulk",
+        "uasset" | "umap" => "uasset/umap",
+        "ushaderbytecode" => "shader",
+        "mp4" | "bk2" | "webm" => "video",
+        "wem" | "bnk" | "ogg" | "wav" => "audio",
+        "bin" => "data",
+        "ini" | "json" | "uplugin" | "uproject" | "txt" => "config",
+        _ => "other",
+    }
+}
+
+/// Legend category for a node (a grouped asset uses its dominant part).
+pub fn node_category(node: &Node) -> &'static str {
+    match node.parts.first() {
+        Some(p) => category_for_ext(&p.ext),
+        None => category_for_ext(&node.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase()),
+    }
+}
+
+/// Prune a tree to leaves passing the filters; directories keep only surviving
+/// children and are re-summed. Returns None when nothing survives.
+pub fn filter_tree(node: &Node, hidden: &std::collections::HashSet<String>, min_size: u64) -> Option<Node> {
+    if node.is_dir {
+        let mut children = Vec::new();
+        let (mut tc, mut tu) = (0u64, 0u64);
+        for c in &node.children {
+            if let Some(k) = filter_tree(c, hidden, min_size) {
+                tc += k.compressed;
+                tu += k.uncompressed;
+                children.push(k);
+            }
+        }
+        if children.is_empty() {
+            return None;
+        }
+        Some(Node { name: node.name.clone(), compressed: tc, uncompressed: tu, is_dir: true, children, parts: Vec::new() })
+    } else if node.compressed < min_size || hidden.contains(node_category(node)) {
+        None
+    } else {
+        Some(node.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

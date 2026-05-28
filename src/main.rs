@@ -259,6 +259,9 @@ struct SqueezeApp {
     version_checked: bool,
     group_siblings: bool,
     display_root: model::Node,
+    search: String,
+    hidden: std::collections::HashSet<String>,
+    min_kb: u64,
 }
 
 struct ScreenshotJob {
@@ -283,9 +286,20 @@ impl SqueezeApp {
         }
         let max_depth = std::env::var("SS_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(3);
         let group_siblings = true;
+        let search = std::env::var("SS_SEARCH").unwrap_or_default();
+        let min_kb: u64 = std::env::var("SS_MIN").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let hidden: std::collections::HashSet<String> = std::env::var("SS_HIDE")
+            .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+            .unwrap_or_default();
         let display_root = match &analysis {
-            Some(a) if group_siblings => model::group_assets(&a.root),
-            Some(a) => a.root.clone(),
+            Some(a) => {
+                let grouped = if group_siblings { model::group_assets(&a.root) } else { a.root.clone() };
+                if hidden.is_empty() && min_kb == 0 {
+                    grouped
+                } else {
+                    model::filter_tree(&grouped, &hidden, min_kb * 1024).unwrap_or_default()
+                }
+            }
             None => model::Node::default(),
         };
         let nav = if nav.is_empty() { model::initial_nav(&display_root) } else { nav };
@@ -309,15 +323,23 @@ impl SqueezeApp {
             version_checked: forced.is_some(),
             group_siblings,
             display_root,
+            search,
+            hidden,
+            min_kb,
         }
     }
 
     fn rebuild_view(&mut self) {
         if let Some(a) = &self.analysis {
-            self.display_root = if self.group_siblings {
+            let grouped = if self.group_siblings {
                 model::group_assets(&a.root)
             } else {
                 a.root.clone()
+            };
+            self.display_root = if self.hidden.is_empty() && self.min_kb == 0 {
+                grouped
+            } else {
+                model::filter_tree(&grouped, &self.hidden, self.min_kb * 1024).unwrap_or_default()
             };
             self.nav = model::initial_nav(&self.display_root);
         }
@@ -514,6 +536,9 @@ impl SqueezeApp {
         let mut dropdown_pick: Option<usize> = None;
         let mut drill_path: Option<Vec<usize>> = None;
         let mut group_siblings = self.group_siblings;
+        let mut search = self.search.clone();
+        let mut min_kb = self.min_kb;
+        let mut toggle_cat: Option<String> = None;
         let in_shot = self.screenshot.is_some();
 
         ctx.input(|i| {
@@ -592,15 +617,37 @@ impl SqueezeApp {
                     ui.checkbox(&mut group_siblings, "Group assets")
                         .on_hover_text("Merge each asset's .uasset / .uexp / .ubulk into one cell sized by their total");
                     ui.separator();
+                    ui.label("Search");
+                    ui.add(egui::TextEdit::singleline(&mut search).desired_width(120.0).hint_text("name\u{2026}"));
+                    if !search.is_empty() && ui.small_button("x").on_hover_text("clear search").clicked() {
+                        search.clear();
+                    }
+                    ui.separator();
+                    ui.label("Min");
+                    ui.add(egui::Slider::new(&mut min_kb, 0..=2048).suffix(" KB"))
+                        .on_hover_text("hide files smaller than this");
+                    ui.separator();
                     ui.label("Font");
                     ui.add(egui::Slider::new(&mut self.font_size, 7.0..=18.0).fixed_decimals(0));
                     ui.separator();
                     theme_combo(ui, &mut self.config);
                     ui.separator();
                     for (name, col) in treemap::legend() {
+                        let is_hidden = self.hidden.contains(name);
                         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 2.0, col);
-                        ui.label(name);
+                        ui.painter().rect_filled(r, 2.0, if is_hidden { col.gamma_multiply(0.3) } else { col });
+                        let txt = if is_hidden {
+                            egui::RichText::new(name).strikethrough().weak()
+                        } else {
+                            egui::RichText::new(name)
+                        };
+                        if ui
+                            .add(egui::Label::new(txt).sense(egui::Sense::click()))
+                            .on_hover_text("click to show / hide this type")
+                            .clicked()
+                        {
+                            toggle_cat = Some(name.to_string());
+                        }
                         ui.add_space(6.0);
                     }
                 });
@@ -621,7 +668,8 @@ impl SqueezeApp {
                 let mut hover = None;
                 let mut picked = None;
                 let mut trail = Vec::new();
-                treemap::draw(&painter, node, resp.rect, 0, self.max_depth, "", pointer, self.font_size, dark, &mut hover, &mut trail, &mut picked);
+                let search_lower = search.to_lowercase();
+                treemap::draw(&painter, node, resp.rect, 0, self.max_depth, "", pointer, self.font_size, dark, &search_lower, &mut hover, &mut trail, &mut picked);
                 if resp.clicked() {
                     if let Some(p) = picked {
                         if !p.is_empty() {
@@ -661,8 +709,25 @@ impl SqueezeApp {
             }
         });
 
+        if search != self.search {
+            self.search = search;
+        }
+        let mut needs_rebuild = false;
         if group_siblings != self.group_siblings {
             self.group_siblings = group_siblings;
+            needs_rebuild = true;
+        }
+        if min_kb != self.min_kb {
+            self.min_kb = min_kb;
+            needs_rebuild = true;
+        }
+        if let Some(cat) = toggle_cat {
+            if !self.hidden.remove(&cat) {
+                self.hidden.insert(cat);
+            }
+            needs_rebuild = true;
+        }
+        if needs_rebuild {
             self.rebuild_view();
         }
         if go_home {

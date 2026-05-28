@@ -58,6 +58,20 @@ fn node_color(node: &Node) -> Color32 {
     }
 }
 
+fn matches_search(name: &str, search: &str) -> bool {
+    search.is_empty() || name.to_lowercase().contains(search)
+}
+
+/// Cell color, faded when a name search is active and this leaf does not match.
+fn leaf_color(node: &Node, dark: bool, search: &str) -> Color32 {
+    let base = if node.is_dir { folder_cell(dark) } else { node_color(node) };
+    if node.is_dir || matches_search(&node.name, search) {
+        base
+    } else {
+        base.gamma_multiply(0.28)
+    }
+}
+
 /// Legend entries (label, color) matching `color_for`.
 pub fn legend() -> [(&'static str, Color32); 9] {
     [
@@ -119,13 +133,13 @@ pub fn draw(
     pointer: Option<Pos2>,
     font_size: f32,
     dark: bool,
+    search: &str,
     hover: &mut Option<Hover>,
     trail: &mut Vec<usize>,
     picked: &mut Option<Vec<usize>>,
 ) {
     if rect.width() < MIN_SIZE || rect.height() < MIN_SIZE {
-        let c = if node.is_dir { folder_cell(dark) } else { node_color(node) };
-        painter.rect_filled(rect, Rounding::ZERO, c);
+        painter.rect_filled(rect, Rounding::ZERO, leaf_color(node, dark, search));
         return;
     }
 
@@ -147,10 +161,13 @@ pub fn draw(
     let expand = !is_leaf && depth < max_depth;
 
     if !expand {
-        let col = if node.is_dir { folder_cell(dark) } else { node_color(node) };
+        let matched = node.is_dir || matches_search(&node.name, search);
+        let col = leaf_color(node, dark, search);
         painter.rect_filled(rect, Rounding::same(2.0), col);
         painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0, Color32::from_black_alpha(70)));
-        draw_label(painter, rect, &node.name, node.compressed, text_color_for(col), font_size);
+        if matched {
+            draw_label(painter, rect, &node.name, node.compressed, text_color_for(col), font_size);
+        }
         return;
     }
 
@@ -201,7 +218,7 @@ pub fn draw(
             format!("{}/{}", path, child.name)
         };
         trail.push(t);
-        draw(painter, child, cr, depth + 1, max_depth, &child_path, pointer, font_size, dark, hover, trail, picked);
+        draw(painter, child, cr, depth + 1, max_depth, &child_path, pointer, font_size, dark, search, hover, trail, picked);
         trail.pop();
     }
 }
