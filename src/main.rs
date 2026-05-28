@@ -507,11 +507,16 @@ impl eframe::App for SqueezeApp {
             let st = self.version_status.clone();
             let ctx2 = ctx.clone();
             std::thread::spawn(move || {
-                // Check at launch, then re-check on a geometric backoff (15s, 30s, 60s, ...
-                // capped at 10 min), so a release published mid-session is noticed without
-                // hammering the API. Stop once an update is found.
-                let mut delay = std::time::Duration::from_secs(15);
-                let max = std::time::Duration::from_secs(600);
+                // Check at launch, then re-check after 10s, 30s, 60s, 10min, 2h, then every 2h,
+                // so a release published mid-session is noticed. Stop once an update is found.
+                let delays = [
+                    std::time::Duration::from_secs(10),
+                    std::time::Duration::from_secs(30),
+                    std::time::Duration::from_secs(60),
+                    std::time::Duration::from_secs(10 * 60),
+                    std::time::Duration::from_secs(2 * 60 * 60),
+                ];
+                let mut i = 0usize;
                 loop {
                     let r = check_latest();
                     let found_update = matches!(r, VersionStatus::Update(_));
@@ -522,8 +527,8 @@ impl eframe::App for SqueezeApp {
                     if found_update {
                         break;
                     }
-                    std::thread::sleep(delay);
-                    delay = (delay * 2).min(max);
+                    std::thread::sleep(delays[i.min(delays.len() - 1)]);
+                    i += 1;
                 }
             });
         }
