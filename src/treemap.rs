@@ -12,6 +12,7 @@ pub struct Hover {
     pub compressed: u64,
     pub uncompressed: u64,
     pub is_dir: bool,
+    pub parts: Vec<crate::model::AssetPart>,
 }
 
 pub fn human(b: u64) -> String {
@@ -29,10 +30,9 @@ pub fn human(b: u64) -> String {
     }
 }
 
-/// Role/extension based color for file leaves (theme-independent mid-tones).
-pub fn color_for(name: &str) -> Color32 {
-    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
-    match ext.as_str() {
+/// Role/extension based color (theme-independent mid-tones).
+pub fn color_for_ext(ext: &str) -> Color32 {
+    match ext {
         "uexp" => Color32::from_rgb(86, 156, 214),
         "ubulk" | "uptnl" => Color32::from_rgb(78, 201, 176),
         "uasset" | "umap" => Color32::from_rgb(140, 190, 100),
@@ -42,6 +42,19 @@ pub fn color_for(name: &str) -> Color32 {
         "bin" => Color32::from_rgb(160, 160, 160),
         "ini" | "json" | "uplugin" | "uproject" | "txt" => Color32::from_rgb(130, 130, 180),
         _ => Color32::from_rgb(140, 150, 160),
+    }
+}
+
+/// Role/extension based color for a file leaf, derived from its name.
+pub fn color_for(name: &str) -> Color32 {
+    color_for_ext(&name.rsplit('.').next().unwrap_or("").to_lowercase())
+}
+
+/// Color for a node: grouped assets use their largest part's role.
+fn node_color(node: &Node) -> Color32 {
+    match node.parts.first() {
+        Some(p) => color_for_ext(&p.ext),
+        None => color_for(&node.name),
     }
 }
 
@@ -111,7 +124,7 @@ pub fn draw(
     picked: &mut Option<Vec<usize>>,
 ) {
     if rect.width() < MIN_SIZE || rect.height() < MIN_SIZE {
-        let c = if node.is_dir { folder_cell(dark) } else { color_for(&node.name) };
+        let c = if node.is_dir { folder_cell(dark) } else { node_color(node) };
         painter.rect_filled(rect, Rounding::ZERO, c);
         return;
     }
@@ -123,6 +136,7 @@ pub fn draw(
             compressed: node.compressed,
             uncompressed: node.uncompressed,
             is_dir: node.is_dir,
+            parts: node.parts.clone(),
         });
         if node.is_dir {
             *picked = Some(trail.clone());
@@ -133,7 +147,7 @@ pub fn draw(
     let expand = !is_leaf && depth < max_depth;
 
     if !expand {
-        let col = if node.is_dir { folder_cell(dark) } else { color_for(&node.name) };
+        let col = if node.is_dir { folder_cell(dark) } else { node_color(node) };
         painter.rect_filled(rect, Rounding::same(2.0), col);
         painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0, Color32::from_black_alpha(70)));
         draw_label(painter, rect, &node.name, node.compressed, text_color_for(col), font_size);
@@ -218,7 +232,13 @@ fn draw_label(painter: &egui::Painter, rect: Rect, name: &str, compressed: u64, 
 /// A tooltip drawn directly at the mouse position (always shown when hovering a cell).
 pub fn draw_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &Hover, font_size: f32) {
     let fs = font_size.max(11.0);
-    let kind = if h.is_dir { "folder" } else { "file" };
+    let kind = if h.is_dir {
+        "folder".to_string()
+    } else if !h.parts.is_empty() {
+        format!("asset \u{2022} {} files", h.parts.len())
+    } else {
+        "file".to_string()
+    };
     let ratio = h.uncompressed as f64 / h.compressed.max(1) as f64;
     let l1 = format!("{}  ({kind})", h.name);
     let l2 = if h.path.is_empty() { "<root>".to_string() } else { h.path.clone() };
@@ -233,12 +253,28 @@ pub fn draw_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &Hover,
     let g1 = painter.layout_no_wrap(l1, FontId::proportional(fs), light);
     let g2 = painter.layout_no_wrap(l2, FontId::proportional(fs - 1.0), Color32::from_rgb(165, 180, 195));
     let g3 = painter.layout_no_wrap(l3, FontId::proportional(fs - 1.0), Color32::from_rgb(215, 215, 215));
+    let g4 = if h.parts.is_empty() {
+        None
+    } else {
+        let s = h
+            .parts
+            .iter()
+            .map(|p| format!(".{} {}", p.ext, human(p.compressed)))
+            .collect::<Vec<_>>()
+            .join("   \u{2022}   ");
+        Some(painter.layout_no_wrap(s, FontId::proportional(fs - 1.0), Color32::from_rgb(188, 198, 172)))
+    };
 
     let pad = 7.0;
     let gap = 2.0;
     let (s1, s2, s3) = (g1.size(), g2.size(), g3.size());
-    let w = s1.x.max(s2.x).max(s3.x) + pad * 2.0;
-    let total_h = s1.y + s2.y + s3.y + gap * 2.0 + pad * 2.0;
+    let mut w = s1.x.max(s2.x).max(s3.x);
+    let mut total_h = s1.y + s2.y + s3.y + gap * 2.0 + pad * 2.0;
+    if let Some(g) = &g4 {
+        w = w.max(g.size().x);
+        total_h += g.size().y + gap;
+    }
+    w += pad * 2.0;
 
     let mut pos = ptr + egui::vec2(16.0, 16.0);
     if pos.x + w > bounds.right() {
@@ -258,6 +294,10 @@ pub fn draw_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &Hover,
     painter.galley(egui::pos2(x, y), g2, Color32::WHITE);
     y += s2.y + gap;
     painter.galley(egui::pos2(x, y), g3, Color32::WHITE);
+    if let Some(g) = g4 {
+        y += s3.y + gap;
+        painter.galley(egui::pos2(x, y), g, Color32::WHITE);
+    }
 }
 
 /// Squarified treemap. Returns one rect per input weight, in input order.

@@ -257,6 +257,8 @@ struct SqueezeApp {
     config: config::Config,
     version_status: std::sync::Arc<std::sync::Mutex<VersionStatus>>,
     version_checked: bool,
+    group_siblings: bool,
+    display_root: model::Node,
 }
 
 struct ScreenshotJob {
@@ -267,11 +269,6 @@ struct ScreenshotJob {
 
 impl SqueezeApp {
     fn new(analysis: Option<scan::Analysis>, screenshot: Option<String>, nav: Vec<usize>) -> Self {
-        let nav = if nav.is_empty() {
-            analysis.as_ref().map(|a| model::initial_nav(&a.root)).unwrap_or_default()
-        } else {
-            nav
-        };
         Self::common(analysis, None, nav, screenshot)
     }
 
@@ -285,6 +282,13 @@ impl SqueezeApp {
             config.theme = t;
         }
         let max_depth = std::env::var("SS_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(3);
+        let group_siblings = true;
+        let display_root = match &analysis {
+            Some(a) if group_siblings => model::group_assets(&a.root),
+            Some(a) => a.root.clone(),
+            None => model::Node::default(),
+        };
+        let nav = if nav.is_empty() { model::initial_nav(&display_root) } else { nav };
         let forced = std::env::var("SS_STATUS").ok();
         let version_status = std::sync::Arc::new(std::sync::Mutex::new(match forced.as_deref() {
             Some("latest") => VersionStatus::Latest,
@@ -303,16 +307,29 @@ impl SqueezeApp {
             config,
             version_status,
             version_checked: forced.is_some(),
+            group_siblings,
+            display_root,
+        }
+    }
+
+    fn rebuild_view(&mut self) {
+        if let Some(a) = &self.analysis {
+            self.display_root = if self.group_siblings {
+                model::group_assets(&a.root)
+            } else {
+                a.root.clone()
+            };
+            self.nav = model::initial_nav(&self.display_root);
         }
     }
 
     fn open(&mut self, path: &str) {
         match scan::analyze(path) {
             Ok(a) => {
-                self.nav = model::initial_nav(&a.root);
                 self.analysis = Some(a);
                 self.diff = None;
                 self.error = None;
+                self.rebuild_view();
                 config::add_recent(&mut self.config, path);
                 config::save(&self.config);
             }
@@ -496,6 +513,7 @@ impl SqueezeApp {
         let mut goto: Option<usize> = None;
         let mut dropdown_pick: Option<usize> = None;
         let mut drill_path: Option<Vec<usize>> = None;
+        let mut group_siblings = self.group_siblings;
         let in_shot = self.screenshot.is_some();
 
         ctx.input(|i| {
@@ -513,7 +531,7 @@ impl SqueezeApp {
                 if ui.button("Compare\u{2026}").clicked() {
                     do_compare = true;
                 }
-                if let Some(a) = &self.analysis {
+                if self.analysis.is_some() {
                     if ui.button("Close").clicked() {
                         do_close = true;
                     }
@@ -534,7 +552,7 @@ impl SqueezeApp {
                     }
                     ui.separator();
                     egui::ComboBox::from_id_salt("goto").selected_text("Go to\u{2026}").show_ui(ui, |ui| {
-                        let node = current_node(&a.root, &self.nav);
+                        let node = current_node(&self.display_root, &self.nav);
                         let mut any = false;
                         for (i, c) in node.children.iter().enumerate() {
                             if c.is_dir {
@@ -552,7 +570,7 @@ impl SqueezeApp {
                     if ui.button("OBB").clicked() {
                         go_home = true;
                     }
-                    let mut n = &a.root;
+                    let mut n = &self.display_root;
                     for (depth_i, &idx) in self.nav.iter().enumerate() {
                         if let Some(c) = n.children.get(idx) {
                             ui.label("/");
@@ -571,6 +589,9 @@ impl SqueezeApp {
         if self.analysis.is_some() {
             egui::TopBottomPanel::bottom("legend").show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut group_siblings, "Group assets")
+                        .on_hover_text("Merge each asset's .uasset / .uexp / .ubulk into one cell sized by their total");
+                    ui.separator();
                     ui.label("Font");
                     ui.add(egui::Slider::new(&mut self.font_size, 7.0..=18.0).fixed_decimals(0));
                     ui.separator();
@@ -594,7 +615,7 @@ impl SqueezeApp {
                 for w in &a.warnings {
                     ui.colored_label(egui::Color32::from_rgb(230, 190, 90), format!("\u{26a0} {w}"));
                 }
-                let node = current_node(&a.root, &self.nav);
+                let node = current_node(&self.display_root, &self.nav);
                 let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click());
                 let pointer = resp.hover_pos().or_else(|| if in_shot { Some(resp.rect.center()) } else { None });
                 let mut hover = None;
@@ -640,6 +661,10 @@ impl SqueezeApp {
             }
         });
 
+        if group_siblings != self.group_siblings {
+            self.group_siblings = group_siblings;
+            self.rebuild_view();
+        }
         if go_home {
             self.nav.clear();
         }

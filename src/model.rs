@@ -9,13 +9,22 @@ pub struct FileEntry {
     pub uncompressed: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone)]
+pub struct AssetPart {
+    pub ext: String,
+    pub compressed: u64,
+    pub uncompressed: u64,
+}
+
+#[derive(Default, Clone)]
 pub struct Node {
     pub name: String,
     pub compressed: u64,
     pub uncompressed: u64,
     pub is_dir: bool,
     pub children: Vec<Node>,
+    /// Non-empty when this leaf is a grouped Unreal asset (its .uasset/.uexp/.ubulk parts).
+    pub parts: Vec<AssetPart>,
 }
 
 #[derive(Default)]
@@ -55,6 +64,7 @@ impl Builder {
                 uncompressed: fu,
                 is_dir: false,
                 children: Vec::new(),
+                parts: Vec::new(),
             });
         }
         children.sort_by(|a, b| b.compressed.cmp(&a.compressed));
@@ -64,6 +74,7 @@ impl Builder {
             uncompressed: tu,
             is_dir: true,
             children,
+            parts: Vec::new(),
         }
     }
 }
@@ -101,6 +112,67 @@ pub fn build_tree(root_name: &str, files: &[FileEntry]) -> Node {
         b.insert(&parts, f.compressed, f.uncompressed);
     }
     b.into_node(root_name.to_string())
+}
+
+/// Unreal cooked-asset component extensions merged per stem when grouping.
+const ASSET_PART_EXTS: [&str; 5] = ["uasset", "umap", "uexp", "ubulk", "uptnl"];
+
+fn split_stem_ext(name: &str) -> (&str, String) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, ext.to_ascii_lowercase()),
+        _ => (name, String::new()),
+    }
+}
+
+/// Merge each Unreal asset's sibling parts (Foo.uasset + Foo.uexp + Foo.ubulk)
+/// within a directory into one leaf sized by their total. Returns a new tree.
+pub fn group_assets(node: &Node) -> Node {
+    let mut children: Vec<Node> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<&Node>> = std::collections::BTreeMap::new();
+    for c in &node.children {
+        if c.is_dir {
+            children.push(group_assets(c));
+            continue;
+        }
+        let (stem, ext) = split_stem_ext(&c.name);
+        if ASSET_PART_EXTS.contains(&ext.as_str()) {
+            groups.entry(stem.to_string()).or_default().push(c);
+        } else {
+            children.push(c.clone());
+        }
+    }
+    for (stem, parts) in groups {
+        if parts.len() == 1 {
+            children.push(parts[0].clone());
+            continue;
+        }
+        let mut ap: Vec<AssetPart> = parts
+            .iter()
+            .map(|p| AssetPart {
+                ext: split_stem_ext(&p.name).1,
+                compressed: p.compressed,
+                uncompressed: p.uncompressed,
+            })
+            .collect();
+        ap.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+        children.push(Node {
+            name: stem,
+            compressed: ap.iter().map(|p| p.compressed).sum(),
+            uncompressed: ap.iter().map(|p| p.uncompressed).sum(),
+            is_dir: false,
+            children: Vec::new(),
+            parts: ap,
+        });
+    }
+    children.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+    Node {
+        name: node.name.clone(),
+        compressed: node.compressed,
+        uncompressed: node.uncompressed,
+        is_dir: node.is_dir,
+        children,
+        parts: node.parts.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -142,5 +214,29 @@ mod tests {
         let files = vec![fe("a/f", 1, 1), fe("b/f", 1, 1)];
         let root = build_tree("root", &files);
         assert!(initial_nav(&root).is_empty());
+    }
+
+    #[test]
+    fn group_assets_merges_sibling_parts() {
+        let files = vec![
+            fe("G/Content/car.uasset", 2, 4),
+            fe("G/Content/car.uexp", 10, 30),
+            fe("G/Content/car.ubulk", 100, 100),
+            fe("G/Content/note.txt", 5, 5),
+            fe("G/Content/lonely.uasset", 7, 9),
+        ];
+        let grouped = group_assets(&build_tree("OBB", &files));
+        let g = grouped.children.iter().find(|n| n.name == "G").unwrap();
+        let content = g.children.iter().find(|n| n.name == "Content").unwrap();
+        // car (merged 3 parts) + note.txt + lonely.uasset (single part, left as-is) = 3
+        assert_eq!(content.children.len(), 3);
+        let car = content.children.iter().find(|n| n.name == "car").unwrap();
+        assert!(!car.is_dir);
+        assert_eq!(car.compressed, 112);
+        assert_eq!(car.uncompressed, 134);
+        assert_eq!(car.parts.len(), 3);
+        assert_eq!(car.parts[0].ext, "ubulk"); // largest part first
+        assert!(content.children.iter().any(|n| n.name == "note.txt" && n.parts.is_empty()));
+        assert!(content.children.iter().any(|n| n.name == "lonely.uasset" && n.parts.is_empty()));
     }
 }
