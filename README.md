@@ -72,6 +72,21 @@ The release profile statically links the MSVC C runtime (`.cargo/config.toml`), 
 single self-contained `target/release/squeezesniffer.exe` (~4 MB) that needs no runtime, engine,
 or DLLs.
 
+## Releasing
+
+Releases are built for **Windows** (x64, ARM64), **Linux** (x64 binary + `.deb`), and **macOS**
+(Intel + Apple-Silicon) by `.github/workflows/release.yml` on any `v*` tag.
+
+Cut one with [cargo-release](https://github.com/crate-ci/cargo-release):
+
+```sh
+cargo install cargo-release
+cargo release patch     # 0.1.1 -> 0.1.2: bumps Cargo.toml, commits, tags v0.1.2, pushes
+```
+
+The pushed tag triggers the workflow, which publishes a GitHub Release with every binary
+attached. It never publishes to crates.io. macOS builds are unsigned (first launch: right-click -> Open).
+
 ## Limitations
 
 - Classic `.pak` only (no IoStore `.utoc/.ucas` yet); unencrypted paks only.

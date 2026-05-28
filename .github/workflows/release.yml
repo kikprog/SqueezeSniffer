@@ -1,9 +1,10 @@
 name: Release
 
-# Build the Windows release exe and attach it to a GitHub Release whenever a
-# version tag (e.g. v0.1.0) is pushed:
-#     git tag v0.1.0
-#     git push origin v0.1.0
+# Build binaries for all platforms on a version tag (v0.1.1, ...) and attach them
+# to a GitHub Release. Recommended flow uses cargo-release locally:
+#     cargo release patch        # bumps version, commits, tags vX.Y.Z, pushes
+# or manually:
+#     git tag v0.1.1 && git push origin v0.1.1
 on:
   push:
     tags: ["v*"]
@@ -12,17 +13,64 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            artifact: squeezesniffer-windows-x64.exe
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            ext: ".exe"
+            artifact: squeezesniffer-windows-arm64.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            artifact: squeezesniffer-linux-x64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+            artifact: squeezesniffer-macos-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+            artifact: squeezesniffer-macos-arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build (release, static CRT)
-        run: cargo build --release
-      - name: Package exe
-        run: Copy-Item target/release/squeezesniffer.exe "squeezesniffer-${{ github.ref_name }}.exe"
-      - name: Create GitHub Release
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Stage binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/squeezesniffer${{ matrix.ext }}" "dist/${{ matrix.artifact }}"
+
+      - name: Build .deb (Linux)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build --target x86_64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/debian/*.deb dist/
+
+      - name: Publish to release
         uses: softprops/action-gh-release@v2
         with:
-          files: squeezesniffer-*.exe
+          files: dist/*
           generate_release_notes: true

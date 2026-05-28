@@ -7,7 +7,7 @@ description = "Treemap analyzer for Unreal Engine game APKs (true compressed foo
 [dependencies]
 eframe = "0.29"
 egui = "0.29"
-zip = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -24,3 +24,15 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Debian/Ubuntu package metadata (cargo-deb).
+[package.metadata.deb]
+maintainer = "kikprog <kikprog@gmail.com>"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+
+# cargo-release: bump version, commit, tag (v{version}), push. Never publish to crates.io.
+[package.metadata.release]
+publish = false
+tag-name = "v{{version}}"
