@@ -1,0 +1,177 @@
+//! Pipeline: APK -> embedded OBB -> pak index(es) -> merged size tree.
+
+use crate::model::{build_tree, FileEntry, Node};
+use crate::pak;
+use crate::ranged_reader::RangedReader;
+use anyhow::{bail, Context, Result};
+use std::fs::File;
+use zip::ZipArchive;
+
+pub struct Analysis {
+    pub apk_path: String,
+    pub apk_size: u64,
+    pub obb_name: String,
+    pub obb_size: u64,
+    pub pak_count: usize,
+    pub pak_version: Option<u32>,
+    pub pak_total_stored: u64,
+    pub pak_entry_count: usize,
+    pub pak_compressed_sum: u64,
+    pub pak_uncompressed_sum: u64,
+    pub loose_count: usize,
+    pub loose_compressed_sum: u64,
+    pub top: Vec<(String, u64, u64)>,
+    pub files: Vec<FileEntry>,
+    pub root: Node,
+    pub warnings: Vec<String>,
+}
+
+pub fn analyze(apk_path: &str) -> Result<Analysis> {
+    let apk_size = std::fs::metadata(apk_path)
+        .with_context(|| format!("stat {apk_path}"))?
+        .len();
+    let mut warnings = Vec::new();
+
+    // 1. Find the embedded OBB (assets/*.obb.png), expected to be stored.
+    let (obb_name, obb_start, obb_len) = {
+        let f = File::open(apk_path).context("open apk")?;
+        let mut zip = ZipArchive::new(f).context("read apk as zip")?;
+        let mut found = None;
+        for i in 0..zip.len() {
+            let zf = zip.by_index(i)?;
+            let name = zf.name().to_string();
+            if name.to_lowercase().ends_with(".obb.png") {
+                if zf.compression() != zip::CompressionMethod::Stored {
+                    bail!("OBB '{name}' is deflated in the APK; temp-extract fallback not implemented yet");
+                }
+                found = Some((name, zf.data_start(), zf.compressed_size()));
+                break;
+            }
+        }
+        found.context("no embedded OBB (assets/*.obb.png) found in APK")?
+    };
+
+    // 2. Walk the OBB: collect loose files + locate pak(s).
+    let mut loose: Vec<FileEntry> = Vec::new();
+    let mut paks: Vec<(String, u64, u64)> = Vec::new(); // (name, data_start_in_obb, size)
+    {
+        let f = File::open(apk_path)?;
+        let rr = RangedReader::new(f, obb_start, obb_len)?;
+        let mut zip = ZipArchive::new(rr).context("read OBB as zip")?;
+        for i in 0..zip.len() {
+            let zf = zip.by_index(i)?;
+            let name = zf.name().to_string();
+            if name.ends_with('/') {
+                continue;
+            }
+            let lname = name.to_lowercase();
+            if lname.ends_with(".pak") {
+                if zf.compression() != zip::CompressionMethod::Stored {
+                    bail!("pak '{name}' is deflated in the OBB; temp-extract fallback not implemented yet");
+                }
+                paks.push((name, zf.data_start(), zf.compressed_size()));
+            } else {
+                if lname.ends_with(".ucas") || lname.ends_with(".utoc") {
+                    warnings.push(format!("IoStore container present ({name}); not analyzed in v1"));
+                }
+                loose.push(FileEntry {
+                    path: name,
+                    compressed: zf.compressed_size(),
+                    uncompressed: zf.size(),
+                });
+            }
+        }
+    }
+
+    let loose_count = loose.len();
+    let loose_compressed_sum: u64 = loose.iter().map(|f| f.compressed).sum();
+
+    // 3. Read each pak's index (in place) and expand into the file list.
+    let mut files: Vec<FileEntry> = loose;
+    let mut pak_total_stored = 0u64;
+    let mut pak_entry_count = 0usize;
+    let mut pak_compressed_sum = 0u64;
+    let mut pak_uncompressed_sum = 0u64;
+    let mut pak_version: Option<u32> = None;
+
+    for (pname, pstart_in_obb, psize) in &paks {
+        pak_total_stored += *psize;
+        let pak_abs = obb_start + *pstart_in_obb;
+        let f = File::open(apk_path)?;
+        let mut rr = RangedReader::new(f, pak_abs, *psize)?;
+        let index = pak::read_index(&mut rr).with_context(|| format!("read pak index: {pname}"))?;
+        if pak_version.is_none() {
+            pak_version = Some(index.version_major);
+        }
+        for e in index.entries {
+            let path = join_mount(&index.mount_point, &e.path);
+            pak_entry_count += 1;
+            pak_compressed_sum += e.compressed;
+            pak_uncompressed_sum += e.uncompressed;
+            files.push(FileEntry {
+                path,
+                compressed: e.compressed,
+                uncompressed: e.uncompressed,
+            });
+        }
+    }
+
+    let mut sorted: Vec<(String, u64, u64)> = files
+        .iter()
+        .map(|f| (f.path.clone(), f.compressed, f.uncompressed))
+        .collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    let top: Vec<(String, u64, u64)> = sorted.into_iter().take(20).collect();
+
+    let root = build_tree(&obb_name, &files);
+
+    Ok(Analysis {
+        apk_path: apk_path.to_string(),
+        apk_size,
+        obb_name,
+        obb_size: obb_len,
+        pak_count: paks.len(),
+        pak_version,
+        pak_total_stored,
+        pak_entry_count,
+        pak_compressed_sum,
+        pak_uncompressed_sum,
+        loose_count,
+        loose_compressed_sum,
+        top,
+        files,
+        root,
+        warnings,
+    })
+}
+
+/// Combine the pak mount point with an entry path, dropping the leading "../"
+/// segments Unreal uses (mount point is typically "../../../").
+fn join_mount(mount: &str, path: &str) -> String {
+    let normalized = mount.replace('\\', "/");
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".." && *s != ".")
+        .collect();
+    let p = path.trim_start_matches('/');
+    if parts.is_empty() {
+        p.to_string()
+    } else {
+        format!("{}/{}", parts.join("/"), p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_mount;
+
+    #[test]
+    fn join_mount_strips_dotdot() {
+        assert_eq!(
+            join_mount("../../../", "VehicleGame/Content/a.uasset"),
+            "VehicleGame/Content/a.uasset"
+        );
+        assert_eq!(join_mount("../../../Game/", "Content/x"), "Game/Content/x");
+        assert_eq!(join_mount("/", "a/b"), "a/b");
+    }
+}

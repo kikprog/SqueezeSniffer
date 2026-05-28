@@ -1,0 +1,4 @@
+# Statically link the MSVC C runtime so the release exe is fully self-contained
+# (no vcruntime140.dll / VC++ redistributable required on the target machine).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

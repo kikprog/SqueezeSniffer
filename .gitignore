@@ -1,0 +1,28 @@
+# Build output
+/target
+
+# Local reference copy of trumank/repak source (used only to port the pak reader)
+/reference
+
+# Sample/data APKs + extracted/zip artifacts (large, not source)
+*.apk
+# ...but keep the small synthetic demo fixtures
+!demo_v1.apk
+!demo_v2.apk
+*.obb
+*.zip
+
+# Dev screenshot/logo artifacts at repo root (curated copies live in docs/)
+/shot_*.png
+/logo_a.png
+/logo_b.png
+/logo_c.png
+/logo_d.png
+
+# Portable runtime config written next to the exe
+squeezesniffer_recent.json
+
+# IDE / editor
+/.idea
+*.iml
+/.vscode
