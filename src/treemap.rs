@@ -59,7 +59,17 @@ fn node_color(node: &Node) -> Color32 {
 }
 
 fn matches_search(name: &str, search: &str) -> bool {
-    search.is_empty() || name.to_lowercase().contains(search)
+    if search.is_empty() {
+        return true;
+    }
+    let lname = name.to_lowercase();
+    // The query is already lowercased by the caller. Split it on separators and require
+    // each token as a substring, so "textur_" or "texture array" still match
+    // "texture_array" (a stray separator no longer breaks the match).
+    search
+        .split(|c: char| matches!(c, '_' | ' ' | '/' | '.' | '-'))
+        .filter(|t| !t.is_empty())
+        .all(|t| lname.contains(t))
 }
 
 /// True when this node (or, for a folder, any descendant) matches the active search.
@@ -665,5 +675,16 @@ mod tests {
         assert_eq!(human(1024), "1.0 KB");
         assert_eq!(human(1536), "1.5 KB");
         assert_eq!(human(1_048_576), "1.0 MB");
+    }
+
+    #[test]
+    fn search_tokens_tolerate_separators_and_case() {
+        // query is pre-lowercased by the caller; names are lowercased internally
+        assert!(matches_search("Texture_Array.uasset", "texture"));
+        assert!(matches_search("texture_array", "textur_")); // stray separator does not break it
+        assert!(matches_search("texture_array", "texture_array"));
+        assert!(matches_search("texture_array", "array texture")); // all tokens must be present
+        assert!(!matches_search("texture_array", "mesh"));
+        assert!(matches_search("anything", "")); // empty query matches all
     }
 }
