@@ -5,16 +5,15 @@
 > *where we are*. Keep it updated as milestones progress.
 
 ## Current status
-- **v1 complete + UI polish done & verified.** Working tree clean. Push pending repo creation.
-- **Final artifact:** `target/release/squeezesniffer.exe` — ~**4.45 MB**, static MSVC CRT
-  (no vcruntime/redist), no engine, no DLLs; vise `logo.png` embedded as window + exe icon (build.rs).
-- **UI polish (2026-05-28):** single-row wrapping **top bar** (controls + name at the end, non-selectable)
-  and **bottom bar** (Font, Theme, legend — all inline-wrapping, no balloon/collapse); **theme-aware**
-  treemap squares (System/Light/Dark, saved); Open/Close buttons; Go-to subfolder dropdown; clear-recent;
-  depth control (default 3, renamed from "detail"); deepest-folder click; mouse tooltip.
-  Layout lesson: only `horizontal_wrapped` wraps reliably — `right_to_left`/`with_main_wrap` ballooned
-  the panel height, so bars are single wrapping rows (name/legend not hard right-anchored).
-- **Last updated:** 2026-05-28.
+- **v0.1.1 released (2026-05-29)** — multi-platform GitHub Release (Windows x64/ARM64, Linux x64 + `.deb`,
+  macOS Intel/ARM), all CI green. Repo `github.com/kikprog/SqueezeSniffer` (private); history squashed to a
+  clean initial commit; releases cut with **cargo-release** on a `v*` tag.
+- **v2.1 diff ✅, v2.2 grouping + filters ✅, v2.4 CLI ✅** — all on `main`.
+- **Final artifact:** `target/release/squeezesniffer.exe` — ~**4.6 MB**, static MSVC CRT (no engine/DLLs),
+  `logo.png` embedded as window + exe icon. `zip` trimmed to deflate-only (no C deps → ARM64 cross builds work).
+- **In-app release badge:** green ✓ up-to-date / yellow ↑ update / gray • unknown-or-private (drawn, not glyphs);
+  re-checks GitHub latest release on a 10s/30s/60s/10m/2h backoff (curl on a background thread).
+- **Last updated:** 2026-05-29.
 
 ## How to use / build
 - GUI: double-click the exe, or `cargo run`. Drop an APK, **Open APK…**, or pick a **Recent**.
@@ -34,8 +33,9 @@
 
 ## Source files
 `main.rs` (CLI + eframe app), `scan.rs` (pipeline), `pak.rs` (ported index reader),
-`model.rs` (tree + `initial_nav`), `ranged_reader.rs` (in-place window), `treemap.rs`
-(squarify + draw + tooltip + legend), `config.rs` (recent files), `logo.rs` (icon/logos).
+`model.rs` (tree, `initial_nav`, `group_assets`, `filter_tree`, `node_category`), `diff.rs`
+(build-vs-build union), `report.rs` (CLI report/budget/diff), `ranged_reader.rs` (in-place window),
+`treemap.rs` (squarify + draw + tooltips + legend + diff render), `config.rs` (recent files), `logo.rs`.
 
 ## M2 verification — test.apk
 - 35,779 pak entries. Σ(compressed)=1,523,103,248 vs pak stored 1,528,752,337 → 0.37% overhead.
@@ -82,14 +82,13 @@
 - Unit tests added (6 passing): build_tree, initial_nav, join_mount, human formatting.
 - `.github/workflows/ci.yml` (build + test) and `release.yml` (tag `v*` → builds exe + GitHub Release).
 
-## v2 roadmap (build one at a time; user review gates each step; start after current release is tested)
-1. **Build-vs-build diff** — single map, ONE canonical layout sized by `max(Before, After)` (so positions never reshuffle and Swap is free). Delta = After − Before; unchanged = muted gray, grew = red, shrank = green, added = blue, removed = ghost outline; small noise threshold; "changes-only" + absolute/% toggles. Two **labeled pickers** (Before / After; drag-drop or pick). **Swap ⇄ is instant** — `max` is symmetric so the layout is unchanged; only colors flip + header updates; both parsed trees stay cached (no re-read). Header shows `Before → After` totals + net Δ and which build is bigger.
-2. **Sibling grouping + ratio/filter** — group `.uasset`+`.uexp`+`.ubulk`+`.uptnl` into one logical asset; highlight high-ratio files; filter/search by ext/size/name.
-3. **Polish** — embed the phone icon into the `.exe` (Explorer/taskbar), persist window size + last depth/theme, keyboard nav.
-4. **CLI / headless report + size budget** — **LAST, lowest priority** (per user): CSV/JSON export + optional CI threshold fail.
-- Format coverage (IoStore `.utoc/.ucas`, encrypted paks): deferred ("not sure yet"); revisit if packaging changes.
+## v2 roadmap (built one at a time, each gated by user review)
+1. **Build-vs-build diff** — ✅ done (v2.1). Single `max(Before,After)` layout (positions never reshuffle, Swap is instant), per-asset deltas (grew/shrank/added/removed), changes-only + %/absolute toggles, two labeled pickers, header shows totals + net Δ.
+2. **Sibling grouping + filters** — ✅ done (v2.2). Group `.uasset`/`.uexp`/`.ubulk`/`.uptnl` per asset (on by default, toggle, dominant-part color, breakdown tooltip). Filters: **name search** (case-insensitive, separator-tolerant tokens, dims non-matches + auto-expands matched branches past the depth limit), **legend type toggle**, **min-size slider**. Bottom bar split into two rows. ("Color by compression ratio" was offered but not chosen — easy to add.)
+3. **Polish** — exe icon ✅, theme persist ✅. Per user (2026-05-29): keyboard nav **dropped** (low ROI vs the cost of making shortcuts discoverable); filter persistence **dropped**; window size/pos is **optional** and only with a safe fallback (restore size clamped to a minimum; restore position only if it lands on a connected monitor, else center the primary display).
+4. **CLI / headless report + size budget** — ✅ done (v2.4, brought forward). `report` (totals, by-type, top assets), `budget` (`--max`, repeatable `--max-type cat=SIZE`; exit 1 on overage for CI), `diff` (`--fail-over SIZE`). Human table + JSON sidecar (`--json` overrides path); size parsing (`50MB`/`1.5GB`/raw bytes). Windows GUI-subsystem binary re-attaches to the parent console so CLI output shows in a terminal (no-op when redirected/double-clicked).
+- Format coverage (IoStore `.utoc/.ucas`, encrypted paks): still deferred.
 
 ## Next action
-- Create the private GitHub repo, then push (my non-interactive shell can't do GitHub browser auth — push from your session via `! git push -u origin main` or a GUI client).
-- Then tag a version (`git tag v0.1.0 && git push origin v0.1.0`) to trigger the release workflow.
-- v2: start with **diff mode** once the current release is tested & approved.
+- Core v2 feature set complete. Optional remaining: window-size/pos with safe fallback; "color by compression ratio" filter; IoStore/encrypted format coverage.
+- Cut a new release with `cargo release patch` (bumps `Cargo.toml`, commits, tags `vX.Y.Z`, pushes → triggers the multi-platform Release workflow).

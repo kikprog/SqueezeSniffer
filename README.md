@@ -39,13 +39,16 @@ index) — no extraction, no re-zip, no UnrealPak, no temp copies, no engine ins
 Run the app (double-click `squeezesniffer.exe` or `cargo run`), then **drop an APK** on the
 window, click **Open APK…**, or pick a **Recent** entry.
 
-Command line (debug builds print to the console):
+It doubles as a **headless CLI** — each command prints a table and writes a matching JSON sidecar:
 
 ```
-squeezesniffer <apk>                         # print a size summary + top entries
-squeezesniffer --screenshot <apk> <out.png>  # render a PNG (optional trailing nav indices)
-squeezesniffer --logos                        # write logo_a/b/c.png concepts
+squeezesniffer report <apk> [--top N]                          # totals, by-type, biggest assets
+squeezesniffer budget <apk> --max 50MB [--max-type audio=8MB]  # CI gate: exit 1 if over
+squeezesniffer diff <before.apk> <after.apk> [--fail-over 1MB] # grew / shrank / added / removed
 ```
+
+Sizes accept `50MB` / `1.5GB` / `500KB` / raw bytes; `budget` and `diff --fail-over` exit
+non-zero when a limit is exceeded (for CI). `--json <path>` overrides the JSON location.
 
 ## How it works
 
