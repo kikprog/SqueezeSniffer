@@ -175,6 +175,25 @@ pub fn group_assets(node: &Node) -> Node {
     }
 }
 
+/// Flatten the grouped tree back into a file list (asset stems with summed sizes), so a
+/// grouped build can be fed into the diff.
+pub fn group_files(root_name: &str, files: &[FileEntry]) -> Vec<FileEntry> {
+    fn walk(node: &Node, prefix: &str, out: &mut Vec<FileEntry>) {
+        for c in &node.children {
+            let path = if prefix.is_empty() { c.name.clone() } else { format!("{prefix}/{}", c.name) };
+            if c.is_dir {
+                walk(c, &path, out);
+            } else {
+                out.push(FileEntry { path, compressed: c.compressed, uncompressed: c.uncompressed });
+            }
+        }
+    }
+    let grouped = group_assets(&build_tree(root_name, files));
+    let mut out = Vec::new();
+    walk(&grouped, "", &mut out);
+    out
+}
+
 /// Legend category key for a file extension (matches `treemap::legend` labels).
 pub fn category_for_ext(ext: &str) -> &'static str {
     match ext {

@@ -383,17 +383,29 @@ struct DiffView {
     nav: Vec<usize>,
     changes_only: bool,
     percent: bool,
+    group: bool,
 }
 
 impl DiffView {
     fn build(before_label: String, before_files: Vec<model::FileEntry>, after_label: String, after_files: Vec<model::FileEntry>) -> Self {
-        let tree = diff::build_diff("OBB", &before_files, &after_files);
-        Self { before_files, after_files, before_label, after_label, tree, nav: Vec::new(), changes_only: false, percent: false }
+        let group = true;
+        let tree = Self::make_tree(group, &before_files, &after_files);
+        Self { before_files, after_files, before_label, after_label, tree, nav: Vec::new(), changes_only: false, percent: false, group }
+    }
+    fn make_tree(group: bool, before: &[model::FileEntry], after: &[model::FileEntry]) -> diff::DiffNode {
+        if group {
+            diff::build_diff("OBB", &model::group_files("OBB", before), &model::group_files("OBB", after))
+        } else {
+            diff::build_diff("OBB", before, after)
+        }
+    }
+    fn rebuild(&mut self) {
+        self.tree = Self::make_tree(self.group, &self.before_files, &self.after_files);
     }
     fn swap(&mut self) {
         std::mem::swap(&mut self.before_files, &mut self.after_files);
         std::mem::swap(&mut self.before_label, &mut self.after_label);
-        self.tree = diff::build_diff("OBB", &self.before_files, &self.after_files);
+        self.rebuild();
     }
 }
 
@@ -1022,9 +1034,9 @@ impl SqueezeApp {
 
     fn show_diff(&mut self, ctx: &egui::Context, dark: bool) {
         let in_shot = self.screenshot.is_some();
-        let (before_label, after_label, total_b, total_a, mut changes_only, mut percent) = {
+        let (before_label, after_label, total_b, total_a, mut changes_only, mut percent, mut group) = {
             let dv = self.diff.as_ref().unwrap();
-            (dv.before_label.clone(), dv.after_label.clone(), dv.tree.before, dv.tree.after, dv.changes_only, dv.percent)
+            (dv.before_label.clone(), dv.after_label.clone(), dv.tree.before, dv.tree.after, dv.changes_only, dv.percent, dv.group)
         };
         let mut exit = false;
         let mut home = false;
@@ -1051,6 +1063,7 @@ impl SqueezeApp {
                 if ui.button("Swap").on_hover_text("swap Before/After").clicked() {
                     swap = true;
                 }
+                ui.checkbox(&mut group, "Group assets").on_hover_text("merge each asset's .uasset / .uexp / .ubulk into one cell");
                 ui.checkbox(&mut changes_only, "Changes only");
                 ui.checkbox(&mut percent, "% relative").on_hover_text("color intensity by percent change instead of absolute bytes");
                 ui.separator();
@@ -1128,6 +1141,11 @@ impl SqueezeApp {
         } else if let Some(dv) = self.diff.as_mut() {
             dv.changes_only = changes_only;
             dv.percent = percent;
+            if group != dv.group {
+                dv.group = group;
+                dv.rebuild();
+                dv.nav.clear();
+            }
             if home {
                 dv.nav.clear();
             }

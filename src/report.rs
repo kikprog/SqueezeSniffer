@@ -166,7 +166,8 @@ fn collect_diff_leaves(node: &DiffNode, prefix: &str, out: &mut Vec<DiffRow>) {
 }
 
 pub fn build_diff_report(before_name: &str, before: &[FileEntry], after_name: &str, after: &[FileEntry], top_n: usize) -> DiffReport {
-    let tree = diff::build_diff("OBB", before, after);
+    // Group sibling asset parts so the diff is per-asset, matching the GUI default.
+    let tree = diff::build_diff("OBB", &model::group_files("OBB", before), &model::group_files("OBB", after));
     let mut rows = Vec::new();
     collect_diff_leaves(&tree, "", &mut rows);
 
