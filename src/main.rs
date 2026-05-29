@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli;
 mod config;
 mod diff;
 mod logo;
@@ -131,21 +132,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
     match args.get(1).map(|s| s.as_str()) {
-        Some("--logos") => {
-            for (v, name) in [(0u8, "logo_a.png"), (1, "logo_b.png"), (2, "logo_c.png")] {
-                logo::variant(v, 256).save(name)?;
-                println!("wrote {name}");
-            }
-            logo::phone(256).save("logo_d.png")?;
-            println!("wrote logo_d.png");
-        }
-        Some("--pack") => {
-            // Build a zip from a TSV spec: "STORE|DEFLATE<TAB>entryName<TAB>sourcePath" per line.
-            // Used by tools/make_demo_apks.ps1 to produce truly STORED entries (.NET can't).
-            let spec = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: --pack <spec.tsv> <out.zip>"))?;
-            let out = args.get(3).ok_or_else(|| anyhow::anyhow!("usage: --pack <spec.tsv> <out.zip>"))?;
-            pack_zip(spec, out)?;
-        }
+        Some("--logos") => cli::cmd_logos()?,
+        Some("--pack") => cli::cmd_pack(&args)?,
         Some("--screenshot") => {
             let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: --screenshot <apk> <out.png> [navIdx...]"))?;
             let out = args.get(3).ok_or_else(|| anyhow::anyhow!("usage: --screenshot <apk> <out.png> [navIdx...]"))?;
@@ -186,144 +174,16 @@ fn main() -> anyhow::Result<()> {
             let out = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: --screenshot-start <out.png>"))?;
             run_gui(None, Some(out.clone()), Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
-        Some("report") => {
-            let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: report <apk> [--top N] [--json <path>]"))?;
-            let top = flag_value(&args, "--top").and_then(|v| v.parse().ok()).unwrap_or(20);
-            let a = scan::analyze(apk)?;
-            let r = report::build_report(&file_name(apk), &a.files, top);
-            report::print_report(&r);
-            let path = flag_value(&args, "--json").unwrap_or_else(|| default_json(apk, "report"));
-            std::fs::write(&path, serde_json::to_string_pretty(&r)?)?;
-            println!("\nwrote {path}");
-        }
-        Some("budget") => {
-            let apk = args
-                .get(2)
-                .ok_or_else(|| anyhow::anyhow!("usage: budget <apk> --max <SIZE> [--max-type <type>=<SIZE> ...]"))?;
-            let max_total = match flag_value(&args, "--max") {
-                Some(v) => Some(report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --max value: {v}"))?),
-                None => None,
-            };
-            let mut max_type = Vec::new();
-            for spec in flag_values(&args, "--max-type") {
-                let (cat, size) = spec
-                    .split_once('=')
-                    .ok_or_else(|| anyhow::anyhow!("--max-type expects <type>=<SIZE>, got '{spec}'"))?;
-                let sz = report::parse_size(size).ok_or_else(|| anyhow::anyhow!("bad size in --max-type: {size}"))?;
-                max_type.push((cat.to_string(), sz));
-            }
-            let a = scan::analyze(apk)?;
-            let r = report::build_report(&file_name(apk), &a.files, 20);
-            report::print_report(&r);
-            let path = flag_value(&args, "--json").unwrap_or_else(|| default_json(apk, "budget"));
-            std::fs::write(&path, serde_json::to_string_pretty(&r)?)?;
-            println!("\nwrote {path}");
-            let violations = report::check_budget(&r, &report::Budget { max_total, max_type });
-            if violations.is_empty() {
-                println!("budget OK");
-            } else {
-                for v in &violations {
-                    eprintln!("OVER BUDGET: {v}");
-                }
-                std::process::exit(1);
-            }
-        }
-        Some("diff") => {
-            let before = args
-                .get(2)
-                .ok_or_else(|| anyhow::anyhow!("usage: diff <before.apk> <after.apk> [--fail-over <SIZE>] [--top N]"))?;
-            let after = args
-                .get(3)
-                .ok_or_else(|| anyhow::anyhow!("usage: diff <before.apk> <after.apk> [--fail-over <SIZE>] [--top N]"))?;
-            let top = flag_value(&args, "--top").and_then(|v| v.parse().ok()).unwrap_or(15);
-            let ba = scan::analyze(before)?;
-            let aa = scan::analyze(after)?;
-            let dr = report::build_diff_report(&file_name(before), &ba.files, &file_name(after), &aa.files, top);
-            report::print_diff_report(&dr);
-            let path = flag_value(&args, "--json").unwrap_or_else(|| format!("{}_vs_{}.diff.json", stem(before), stem(after)));
-            std::fs::write(&path, serde_json::to_string_pretty(&dr)?)?;
-            println!("\nwrote {path}");
-            if let Some(v) = flag_value(&args, "--fail-over") {
-                let limit = report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --fail-over value: {v}"))?;
-                if dr.net_delta > limit as i64 {
-                    eprintln!("FAIL: net growth {} exceeds --fail-over {v}", treemap::human(dr.net_delta.max(0) as u64));
-                    std::process::exit(1);
-                }
-            }
-        }
-        Some("snapshot") => {
-            let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: snapshot <apk> [out.sqize]"))?;
-            let out = args.get(3).cloned().unwrap_or_else(|| format!("{}.sqize", stem(apk)));
-            let a = scan::analyze(apk)?;
-            scan::save_snapshot(&a, &out)?;
-            let sz = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-            println!("wrote {out}  ({} files, {sz} bytes)", a.files.len());
-        }
-        Some(path) => {
-            let a = scan::analyze(path)?;
-            print_summary(&a);
-        }
+        Some("report") => cli::cmd_report(&args)?,
+        Some("budget") => cli::cmd_budget(&args)?,
+        Some("diff") => cli::cmd_diff(&args)?,
+        Some("snapshot") => cli::cmd_snapshot(&args)?,
+        Some(path) => cli::cmd_summary(path)?,
         None => {
             run_gui(None, None, Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
     }
     Ok(())
-}
-
-fn flag_value(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
-}
-
-fn flag_values(args: &[String], name: &str) -> Vec<String> {
-    args.iter()
-        .enumerate()
-        .filter(|(_, a)| a.as_str() == name)
-        .filter_map(|(i, _)| args.get(i + 1).cloned())
-        .collect()
-}
-
-fn stem(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "out".into())
-}
-
-fn default_json(apk: &str, kind: &str) -> String {
-    format!("{}.{}.json", stem(apk), kind)
-}
-
-// ---------- CLI summary ----------
-
-fn print_summary(a: &scan::Analysis) {
-    println!("APK: {} ({} bytes)", a.apk_path, fmt(a.apk_size));
-    println!("OBB: {} ({} bytes, stored)", a.obb_name, fmt(a.obb_size));
-    println!("Paks: {} (v{}, total stored {} bytes)", a.pak_count, a.pak_version.map(|v| v.to_string()).unwrap_or_else(|| "?".into()), fmt(a.pak_total_stored));
-    println!("Pak entries: {}  compressed sum = {}  uncompressed sum = {}", a.pak_entry_count, fmt(a.pak_compressed_sum), fmt(a.pak_uncompressed_sum));
-    println!("Loose files: {}  compressed sum = {}", a.loose_count, fmt(a.loose_compressed_sum));
-    let diff = a.pak_total_stored as i64 - a.pak_compressed_sum as i64;
-    println!("CHECK pak stored {} vs sum(entry compressed) {} -> diff {} bytes", fmt(a.pak_total_stored), fmt(a.pak_compressed_sum), diff);
-    println!("Grand total compressed = {} (tree root = {})", fmt(a.pak_compressed_sum + a.loose_compressed_sum), fmt(a.root.compressed));
-    for w in &a.warnings {
-        println!("WARN: {w}");
-    }
-    println!("\nTop {} entries by compressed size:", a.top.len());
-    for (p, c, u) in &a.top {
-        println!("  {:>15}  ({:>5.1}x)  {}", fmt(*c), *u as f64 / (*c).max(1) as f64, p);
-    }
-}
-
-fn fmt(n: u64) -> String {
-    let s = n.to_string();
-    let len = s.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 // ---------- GUI ----------
@@ -1206,30 +1066,3 @@ fn save_png(ci: &egui::ColorImage, path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn pack_zip(spec: &str, out: &str) -> anyhow::Result<()> {
-    use std::io::Write;
-    let text = std::fs::read_to_string(spec)?;
-    let f = std::fs::File::create(out)?;
-    let mut zw = zip::ZipWriter::new(f);
-    for line in text.lines() {
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut it = line.splitn(3, '\t');
-        let method = it.next().unwrap_or("");
-        let name = it.next().ok_or_else(|| anyhow::anyhow!("bad spec line: {line}"))?;
-        let src = it.next().ok_or_else(|| anyhow::anyhow!("bad spec line: {line}"))?;
-        let cm = if method.eq_ignore_ascii_case("STORE") {
-            zip::CompressionMethod::Stored
-        } else {
-            zip::CompressionMethod::Deflated
-        };
-        let opts = zip::write::SimpleFileOptions::default().compression_method(cm);
-        zw.start_file(name, opts)?;
-        zw.write_all(&std::fs::read(src)?)?;
-    }
-    zw.finish()?;
-    println!("packed {out}");
-    Ok(())
-}
