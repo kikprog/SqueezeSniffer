@@ -4,6 +4,7 @@ use crate::model::{build_tree, FileEntry, Node};
 use crate::pak;
 use crate::ranged_reader::RangedReader;
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use zip::ZipArchive;
 
@@ -26,7 +27,118 @@ pub struct Analysis {
     pub warnings: Vec<String>,
 }
 
+/// `.sqize` snapshot format version. Bump on breaking changes; every field uses
+/// `#[serde(default)]`, so older snapshots still load (missing data simply isn't shown) and
+/// newer snapshots load in older builds (unknown fields are ignored).
+pub const SQIZE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(default)]
+    pub format_version: u32,
+    #[serde(default)]
+    pub source_name: String,
+    #[serde(default)]
+    pub apk_size: u64,
+    #[serde(default)]
+    pub obb_name: String,
+    #[serde(default)]
+    pub obb_size: u64,
+    #[serde(default)]
+    pub pak_count: usize,
+    #[serde(default)]
+    pub pak_version: Option<u32>,
+    #[serde(default)]
+    pub pak_total_stored: u64,
+    #[serde(default)]
+    pub pak_entry_count: usize,
+    #[serde(default)]
+    pub pak_compressed_sum: u64,
+    #[serde(default)]
+    pub pak_uncompressed_sum: u64,
+    #[serde(default)]
+    pub loose_count: usize,
+    #[serde(default)]
+    pub loose_compressed_sum: u64,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<FileEntry>,
+}
+
+/// Save the analysis as a small `.sqize` snapshot — just the per-file sizes + metadata we
+/// extracted, no asset bytes. Lets you diff many releases without keeping the multi-GB APKs.
+pub fn save_snapshot(a: &Analysis, path: &str) -> Result<()> {
+    let source_name = std::path::Path::new(&a.apk_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| a.apk_path.clone());
+    let snap = Snapshot {
+        format_version: SQIZE_VERSION,
+        source_name,
+        apk_size: a.apk_size,
+        obb_name: a.obb_name.clone(),
+        obb_size: a.obb_size,
+        pak_count: a.pak_count,
+        pak_version: a.pak_version,
+        pak_total_stored: a.pak_total_stored,
+        pak_entry_count: a.pak_entry_count,
+        pak_compressed_sum: a.pak_compressed_sum,
+        pak_uncompressed_sum: a.pak_uncompressed_sum,
+        loose_count: a.loose_count,
+        loose_compressed_sum: a.loose_compressed_sum,
+        warnings: a.warnings.clone(),
+        files: a.files.clone(),
+    };
+    let json = serde_json::to_string(&snap).context("serialize snapshot")?;
+    std::fs::write(path, json).with_context(|| format!("write {path}"))?;
+    Ok(())
+}
+
+/// Load a `.sqize` snapshot back into an `Analysis` (the tree + top list are recomputed).
+pub fn load_snapshot(path: &str) -> Result<Analysis> {
+    let data = std::fs::read(path).with_context(|| format!("read {path}"))?;
+    let snap: Snapshot = serde_json::from_slice(&data).context("parse .sqize snapshot")?;
+    let mut warnings = snap.warnings;
+    if snap.format_version > SQIZE_VERSION {
+        warnings.push(format!(
+            "snapshot format v{} is newer than this build (v{SQIZE_VERSION}); unknown data ignored",
+            snap.format_version
+        ));
+    }
+    let obb_name = if snap.obb_name.is_empty() { "OBB".to_string() } else { snap.obb_name };
+    let root = build_tree(&obb_name, &snap.files);
+    let mut sorted: Vec<(String, u64, u64)> = snap
+        .files
+        .iter()
+        .map(|f| (f.path.clone(), f.compressed, f.uncompressed))
+        .collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    let top = sorted.into_iter().take(20).collect();
+    Ok(Analysis {
+        apk_path: path.to_string(),
+        apk_size: snap.apk_size,
+        obb_name,
+        obb_size: snap.obb_size,
+        pak_count: snap.pak_count,
+        pak_version: snap.pak_version,
+        pak_total_stored: snap.pak_total_stored,
+        pak_entry_count: snap.pak_entry_count,
+        pak_compressed_sum: snap.pak_compressed_sum,
+        pak_uncompressed_sum: snap.pak_uncompressed_sum,
+        loose_count: snap.loose_count,
+        loose_compressed_sum: snap.loose_compressed_sum,
+        top,
+        files: snap.files,
+        root,
+        warnings,
+    })
+}
+
 pub fn analyze(apk_path: &str) -> Result<Analysis> {
+    if apk_path.to_lowercase().ends_with(".sqize") {
+        return load_snapshot(apk_path);
+    }
     let apk_size = std::fs::metadata(apk_path)
         .with_context(|| format!("stat {apk_path}"))?
         .len();
@@ -173,5 +285,19 @@ mod tests {
         );
         assert_eq!(join_mount("../../../Game/", "Content/x"), "Game/Content/x");
         assert_eq!(join_mount("/", "a/b"), "a/b");
+    }
+
+    #[test]
+    fn snapshot_back_and_forward_compatible() {
+        // An old / minimal snapshot missing most fields still loads (missing data defaults).
+        let old = r#"{"format_version":1,"files":[{"path":"a/b.uexp","compressed":10,"uncompressed":30}]}"#;
+        let snap: super::Snapshot = serde_json::from_str(old).unwrap();
+        assert_eq!(snap.files.len(), 1);
+        assert_eq!(snap.pak_count, 0); // defaulted
+
+        // A newer snapshot with an unknown field still loads (forward-compatible).
+        let newer = r#"{"format_version":2,"future_field":7,"files":[]}"#;
+        let snap2: super::Snapshot = serde_json::from_str(newer).unwrap();
+        assert_eq!(snap2.format_version, 2);
     }
 }

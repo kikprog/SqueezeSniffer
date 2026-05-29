@@ -49,6 +49,11 @@ index) — no extraction, no re-zip, no UnrealPak, no temp copies, no engine ins
 
 ![Diff mode](docs/diff.png)
 
+**Snapshots (`.sqize`)** — **Save .sqize** writes a tiny (KB) versioned file with just the sizes +
+metadata (no asset bytes). Open a `.sqize` exactly like an APK, or `Compare…` two of them — so you
+can diff many releases **without keeping the multi-GB APKs**. The format is forward/backward-compatible
+(old snapshots keep working; missing data is simply omitted).
+
 **Right-click an asset** — copy its **name** (no extension) or full **in-APK path**.
 
 **Headless CLI** (prints a table *and* writes JSON — handy for CI):
@@ -70,10 +75,12 @@ It doubles as a **headless CLI** — each command prints a table and writes a ma
 squeezesniffer report <apk> [--top N]                          # totals, by-type, biggest assets
 squeezesniffer budget <apk> --max 50MB [--max-type audio=8MB]  # CI gate: exit 1 if over
 squeezesniffer diff <before.apk> <after.apk> [--fail-over 1MB] # grew / shrank / added / removed
+squeezesniffer snapshot <apk> [out.sqize]                      # write a tiny .sqize to diff later
 ```
 
 Sizes accept `50MB` / `1.5GB` / `500KB` / raw bytes; `budget` and `diff --fail-over` exit
-non-zero when a limit is exceeded (for CI). `--json <path>` overrides the JSON location.
+non-zero when a limit is exceeded (for CI). `--json <path>` overrides the JSON location. Any
+`<apk>` argument — and the GUI/file pickers — also accepts a `.sqize` snapshot.
 
 ## How it works
 

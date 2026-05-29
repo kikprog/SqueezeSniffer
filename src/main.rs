@@ -251,6 +251,14 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Some("snapshot") => {
+            let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: snapshot <apk> [out.sqize]"))?;
+            let out = args.get(3).cloned().unwrap_or_else(|| format!("{}.sqize", stem(apk)));
+            let a = scan::analyze(apk)?;
+            scan::save_snapshot(&a, &out)?;
+            let sz = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            println!("wrote {out}  ({} files, {sz} bytes)", a.files.len());
+        }
         Some(path) => {
             let a = scan::analyze(path)?;
             print_summary(&a);
@@ -507,9 +515,9 @@ impl SqueezeApp {
     }
 
     fn compare(&mut self) {
-        let bp = rfd::FileDialog::new().add_filter("APK", &["apk"]).set_title("Pick BEFORE (baseline) APK").pick_file();
+        let bp = rfd::FileDialog::new().add_filter("APK or snapshot", &["apk", "sqize"]).set_title("Pick BEFORE (baseline) APK").pick_file();
         let Some(bp) = bp else { return };
-        let ap = rfd::FileDialog::new().add_filter("APK", &["apk"]).set_title("Pick AFTER (new) APK").pick_file();
+        let ap = rfd::FileDialog::new().add_filter("APK or snapshot", &["apk", "sqize"]).set_title("Pick AFTER (new) APK").pick_file();
         let Some(ap) = ap else { return };
         let bps = bp.to_string_lossy().to_string();
         let aps = ap.to_string_lossy().to_string();
@@ -520,6 +528,23 @@ impl SqueezeApp {
                 self.error = None;
             }
             (Err(e), _) | (_, Err(e)) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    fn save_sqize(&mut self) {
+        let Some(a) = self.analysis.as_ref() else { return };
+        let stem = std::path::Path::new(&a.apk_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "snapshot".to_string());
+        let picked = rfd::FileDialog::new()
+            .add_filter("SqueezeSniffer snapshot", &["sqize"])
+            .set_file_name(format!("{stem}.sqize"))
+            .save_file();
+        let Some(p) = picked else { return };
+        let result = scan::save_snapshot(a, &p.to_string_lossy());
+        if let Err(e) = result {
+            self.error = Some(format!("save .sqize: {e:#}"));
         }
     }
 }
@@ -565,7 +590,7 @@ fn theme_label(t: &str) -> &'static str {
 }
 
 fn pick_apk() -> Option<String> {
-    rfd::FileDialog::new().add_filter("APK", &["apk"]).pick_file().map(|p| p.to_string_lossy().to_string())
+    rfd::FileDialog::new().add_filter("APK or snapshot", &["apk", "sqize"]).pick_file().map(|p| p.to_string_lossy().to_string())
 }
 
 fn file_name(path: &str) -> String {
@@ -717,6 +742,7 @@ impl SqueezeApp {
         let vstatus = self.version_status.lock().map(|g| g.clone()).unwrap_or(VersionStatus::Unknown);
         let mut open_path: Option<String> = None;
         let mut do_close = false;
+        let mut do_save = false;
         let mut do_compare = false;
         let mut clear_recent = false;
         let mut go_home = false;
@@ -749,6 +775,9 @@ impl SqueezeApp {
                 if self.analysis.is_some() {
                     if ui.button("Close").clicked() {
                         do_close = true;
+                    }
+                    if ui.button("Save .sqize").on_hover_text("Save this analysis as a small snapshot, to diff later without keeping the APK").clicked() {
+                        do_save = true;
                     }
                     ui.separator();
                     if ui.button("Home").clicked() {
@@ -960,6 +989,9 @@ impl SqueezeApp {
         }
         if let Some(p) = drill_path {
             self.nav.extend(p);
+        }
+        if do_save {
+            self.save_sqize();
         }
         if do_close {
             self.analysis = None;

@@ -27,6 +27,9 @@ squeezesniffer_recent.json
 *.budget.json
 *.diff.json
 
+# Generated snapshots (test/scratch; real ones are kept wherever the user saves them)
+/*.sqize
+
 # IDE / editor
 /.idea
 *.iml
