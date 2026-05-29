@@ -5,11 +5,12 @@
 > *where we are*. Keep it updated as milestones progress.
 
 ## Current status
-- **v0.1.2 released (2026-05-29)** — adds grouping + filters + CLI on top of v0.1.1. Multi-platform GitHub
-  Release (Windows x64/ARM64, Linux x64 + `.deb`, macOS Intel/ARM), all CI green. Repo
+- **v0.1.3 released (2026-05-29)** — adds `.sqize` snapshots, right-click copy, in-app About, and a
+  GPL-3.0 license on top of v0.1.2 (grouping + filters + CLI). Multi-platform GitHub Release
+  (Windows x64/ARM64, Linux x64 + `.deb`, macOS Intel/ARM), all CI green. Repo
   `github.com/kikprog/SqueezeSniffer` (private); history squashed to a clean initial commit; releases cut
-  on a `v*` tag (`cargo release patch`, or bump `Cargo.toml` + tag manually).
-- **Post-v1 feature roadmap (step numbers, NOT app versions): diff ✅, grouping + filters ✅, CLI ✅** — all on `main`. App version stays small: **v0.1.2** released (current).
+  on a `v*` tag (bump `Cargo.toml` + tag, or `cargo release patch`).
+- **Post-v1 feature roadmap (step numbers, NOT app versions): diff ✅, grouping + filters ✅, CLI ✅** — all on `main`. App version stays small: **v0.1.3** released (current).
 - **Final artifact:** `target/release/squeezesniffer.exe` — ~**4.6 MB**, static MSVC CRT (no engine/DLLs),
   `logo.png` embedded as window + exe icon. `zip` trimmed to deflate-only (no C deps → ARM64 cross builds work).
 - **In-app release badge:** green ✓ up-to-date / yellow ↑ update / gray • unknown-or-private (drawn, not glyphs);
