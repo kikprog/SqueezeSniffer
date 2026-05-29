@@ -3,6 +3,8 @@ name = "squeezesniffer"
 version = "0.1.2"
 edition = "2021"
 description = "Treemap analyzer for Unreal Engine game APKs (true compressed footprint)"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/kikprog/SqueezeSniffer"
 
 [dependencies]
 eframe = "0.29"

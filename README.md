@@ -121,6 +121,15 @@ attached. It never publishes to crates.io. macOS builds are unsigned (first laun
 - Assumes the OBB and pak are *stored* inside their containers (the normal Unreal Android case);
   deflated containers are reported with a clear message rather than handled.
 
+## License
+
+Licensed under the **GNU General Public License v3.0 or later** — see [`LICENSE`](LICENSE).
+You may use, modify, and share it; any distributed build or fork must stay open under the GPL and
+keep attribution. Copyright © 2026 kikprog.
+
+Third-party components (the ported repak reader and the linked crates) are listed in
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+
 ## Credits
 
 - Pak file-format reading was ported from [trumank/repak](https://github.com/trumank/repak)
