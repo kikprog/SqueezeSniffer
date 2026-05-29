@@ -22,17 +22,42 @@ index) — no extraction, no re-zip, no UnrealPak, no temp copies, no engine ins
 
 ## Features
 
-- Nested **squarified treemap** sized by compressed bytes.
-- Reads the embedded `assets/*.obb.png` and the `.pak` index **in place** (multi-GB safe).
-- Click a folder to drill in; **Back** / **Home**; **Less** / **More** detail; breadcrumbs;
-  a **Go to** dropdown to jump to any subfolder (even tiny ones).
-- Hover for **compressed + uncompressed size + ratio** + full path.
-- Color by file role (uexp / ubulk / uasset·umap / shader / video / audio / data / config),
-  with a legend and an adjustable label font size.
-- Recent-files list; fully portable.
-- **Diff two builds** — `Compare…` lays both on one stable map (sized by `max(before, after)`) and colors per-asset size deltas: grew / shrank / added / removed.
+**See the true cost**
+- Every asset is sized by its **compressed, shipped** footprint — read straight from the OBB zip
+  directory and the `.pak` index. No extraction, no decompression, no UnrealPak or engine; reads
+  multi-GB APKs **in place**.
+- Colored by file role (uexp / ubulk / uasset·umap / shader / video / audio / data / config) with a
+  legend; hover any cell for **compressed + uncompressed + ratio + full path**.
+
+**Navigate**
+- Click a box to drill into the deepest folder under the cursor; **Back** / **Home**; depth **−/+**;
+  breadcrumbs; a **Go to** dropdown to reach tiny folders; adjustable label font; **System / Light /
+  Dark** theme (remembered).
+
+**Group & filter**
+- **Sibling grouping** (on by default) — an asset's `.uasset` + `.uexp` + `.ubulk` collapse into one
+  cell sized by their total (the real per-asset footprint); toggle off for raw files; hover shows the
+  per-part breakdown.
+- **Search** — case-insensitive and separator-tolerant (`textur_` still finds `texture_array`);
+  matches stay vivid, the rest dims, and matched folders auto-expand so deep hits surface.
+- **Type toggle** (click a legend swatch) and a **min-size slider** to hide the long tail.
+
+**Compare two builds**
+- `Compare…` lays both APKs on **one stable map** (sized by `max(before, after)`, so nothing
+  reshuffles) and colors each asset's delta — **grew / shrank / added / removed**; changes-only and
+  %/absolute toggles; instant **Swap**.
 
 ![Diff mode](docs/diff.png)
+
+**Right-click an asset** — copy its **name** (no extension) or full **in-APK path**.
+
+**Headless CLI** (prints a table *and* writes JSON — handy for CI):
+- `report` — totals, by-type breakdown, biggest assets.
+- `budget` — exit non-zero when a size limit is exceeded (`--max`, `--max-type`).
+- `diff` — before-vs-after, with optional `--fail-over`.
+
+**Ships everywhere** — one portable executable (no runtime/DLLs); releases for **Windows x64/ARM64,
+Linux x64 + `.deb`, macOS Intel/ARM**; an in-app badge flags when a newer release is out.
 
 ## Usage
 
