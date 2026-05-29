@@ -113,7 +113,7 @@ pub fn load_snapshot(path: &str) -> Result<Analysis> {
         .iter()
         .map(|f| (f.path.clone(), f.compressed, f.uncompressed))
         .collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.1));
     let top = sorted.into_iter().take(20).collect();
     Ok(Analysis {
         apk_path: path.to_string(),
@@ -196,7 +196,7 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
     }
 
     let loose_count = loose.len();
-    let loose_compressed_sum: u64 = loose.iter().map(|f| f.compressed).sum();
+    let loose_compressed_sum: u64 = loose.iter().map(|f| f.compressed).fold(0u64, u64::saturating_add);
 
     // 3. Read each pak's index (in place) and expand into the file list.
     let mut files: Vec<FileEntry> = loose;
@@ -207,19 +207,30 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
     let mut pak_version: Option<u32> = None;
 
     for (pname, pstart_in_obb, psize) in &paks {
-        pak_total_stored += *psize;
-        let pak_abs = obb_start + *pstart_in_obb;
-        let f = File::open(apk_path)?;
-        let mut rr = RangedReader::new(f, pak_abs, *psize)?;
-        let index = pak::read_index(&mut rr).with_context(|| format!("read pak index: {pname}"))?;
+        pak_total_stored = pak_total_stored.saturating_add(*psize);
+        let pak_abs = obb_start.saturating_add(*pstart_in_obb);
+        // A single unreadable pak (encrypted, unsupported layout, corrupt) must not throw away the
+        // loose files and the other paks we already parsed. Collect it as a warning and continue —
+        // the same partial-success posture used for IoStore containers and newer snapshots.
+        let index = match (|| -> Result<pak::PakIndex> {
+            let f = File::open(apk_path)?;
+            let mut rr = RangedReader::new(f, pak_abs, *psize)?;
+            pak::read_index(&mut rr).with_context(|| format!("read pak index: {pname}"))
+        })() {
+            Ok(index) => index,
+            Err(e) => {
+                warnings.push(format!("skipped pak {pname}: {e:#}"));
+                continue;
+            }
+        };
         if pak_version.is_none() {
             pak_version = Some(index.version_major);
         }
         for e in index.entries {
             let path = join_mount(&index.mount_point, &e.path);
             pak_entry_count += 1;
-            pak_compressed_sum += e.compressed;
-            pak_uncompressed_sum += e.uncompressed;
+            pak_compressed_sum = pak_compressed_sum.saturating_add(e.compressed);
+            pak_uncompressed_sum = pak_uncompressed_sum.saturating_add(e.uncompressed);
             files.push(FileEntry {
                 path,
                 compressed: e.compressed,
@@ -232,7 +243,7 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
         .iter()
         .map(|f| (f.path.clone(), f.compressed, f.uncompressed))
         .collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.1));
     let top: Vec<(String, u64, u64)> = sorted.into_iter().take(20).collect();
 
     let root = build_tree(&obb_name, &files);
@@ -260,17 +271,15 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
 /// Combine the pak mount point with an entry path, dropping the leading "../"
 /// segments Unreal uses (mount point is typically "../../../").
 fn join_mount(mount: &str, path: &str) -> String {
-    let normalized = mount.replace('\\', "/");
-    let parts: Vec<&str> = normalized
+    // Normalize both halves: drop "", "." and ".." segments so a traversal segment in an untrusted
+    // pak entry path can't survive into the tree (it would only ever be a cosmetic ".." node, but
+    // keeping the output free of traversal segments is cheap and avoids surprising any consumer).
+    let normalized = format!("{}/{}", mount.replace('\\', "/"), path.replace('\\', "/"));
+    normalized
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".." && *s != ".")
-        .collect();
-    let p = path.trim_start_matches('/');
-    if parts.is_empty() {
-        p.to_string()
-    } else {
-        format!("{}/{}", parts.join("/"), p)
-    }
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 [package]
 name = "squeezesniffer"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Treemap analyzer for Unreal Engine game APKs (true compressed footprint)"
 license = "GPL-3.0-or-later"
@@ -33,6 +33,8 @@ maintainer = "kikprog <kikprog@gmail.com>"
 section = "utils"
 priority = "optional"
 depends = "$auto"
+license-file = ["LICENSE", "0"]
+extended-description = "SqueezeSniffer renders a treemap of an Unreal Engine game APK's true compressed footprint by reading the pak/OBB index in place (no extraction). GUI plus a headless CLI (report/budget/diff)."
 
 # cargo-release: bump version, commit, tag (v{version}), push. Never publish to crates.io.
 [package.metadata.release]

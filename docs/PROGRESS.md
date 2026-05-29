@@ -5,6 +5,19 @@
 > *where we are*. Keep it updated as milestones progress.
 
 ## Current status
+- **v0.1.5 (2026-05-29)** — second (multi-agent) review pass + fixes. Hardened the untrusted-input
+  path: bounded the `non_enc_count` pak allocation (was an unbounded `with_capacity` → OOM/abort),
+  capped path-depth recursion in `build_tree`/`build_diff` (`MAX_PATH_DEPTH`, stops a crafted `.sqize`
+  from stack-overflowing), saturating size sums everywhere, `RangedReader::new` validates the window
+  against the real file size, overflow-safe diff deltas (`diff::signed_delta`), and `join_mount`
+  strips `..`/`.` from entry paths too. **CLI gate integrity:** `parse_size` rejects negative/overflow,
+  `budget` requires ≥1 limit and validates `--max-type` categories, unknown/misspelled flags error,
+  `--fail-over` compares as u64. **UX:** the **depth control now caps at the tree's real nesting depth**
+  (single + diff) instead of a hardcoded 14, and clamps the stored value on load; `initial_nav` keeps
+  loose sibling files visible; tooltips clamp/clip to the panel; `SS_DEPTH`/`SS_MIN` clamped to UI ranges.
+  **Tooling:** CI now builds+tests on Windows/Linux/macOS with a `clippy -D warnings` gate and `--locked`;
+  release build uses `--locked`; `.deb` ships the LICENSE. clippy 19→0 warnings. Docs refreshed
+  (ARCHITECTURE module layout + color legend, PLAN diff/`repak` notes, README size/`*.obb.png` wording).
 - **v0.1.4 released (2026-05-29)** — review-pass hardening on top of v0.1.3 (which added `.sqize`
   snapshots, right-click copy, in-app About, GPL-3.0): bounded pak index allocations to the stream
   length, faster search (precomputed match-set) + debounced min-size slider, **grouping extended to
@@ -95,8 +108,10 @@
 - Format coverage (IoStore `.utoc/.ucas`, encrypted paks): still deferred.
 
 ## Next action
-- v0.1.4 shipped (review-pass hardening). Optional remaining: IoStore (`.utoc/.ucas`) + encrypted-pak
-  coverage; the rare V8A pak compression-field quirk; "color by compression ratio" filter; window
-  size/pos with a safe fallback.
+- v0.1.5 shipped (second review pass + depth-cap UX). Optional remaining: IoStore (`.utoc/.ucas`) +
+  encrypted-pak coverage; the rare V8A pak compression-field quirk; "color by compression ratio" filter;
+  window size/pos with a safe fallback. Optional code-quality follow-ups deferred from the review:
+  single-source category/color table, tree-walk / `current_node` / toolbar de-duplication, per-frame
+  search-set caching, config `%APPDATA%` fallback.
 - Cut a release with `cargo release patch` (bumps `Cargo.toml`, commits, tags `vX.Y.Z`, pushes → the
   multi-platform Release workflow).

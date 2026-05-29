@@ -20,10 +20,18 @@
 - `pak.rs` — our read-only pak index reader: footer trial-by-version → primary index →
   full directory index → encoded-entries blob; yields `(path, compressed, uncompressed)` per
   entry. Unencrypted only; no decompression, no Oodle, no AES.
-- `model.rs` — `Node` size tree (dir/file, compressed + uncompressed) + `build_tree`.
+- `model.rs` — `Node` size tree (dir/file, compressed + uncompressed) + `build_tree`,
+  `initial_nav`, sibling grouping (`group_assets`/`group_files`), `filter_tree`, `node_category`.
 - `scan.rs` — pipeline `analyze()`: find OBB in APK → walk OBB (loose files + locate paks) →
   read each pak index in place → merge into one `Node` tree. Returns `Analysis` (tree + stats).
-- *(later)* `treemap.rs`, `colors.rs`, `config.rs`, `app.rs` — UI in M3–M6.
+  Also the `.sqize` snapshot save/load.
+- `diff.rs` — build-vs-build union tree (`DiffNode`, `build_diff`, `signed_delta`).
+- `treemap.rs` — squarify layout + egui draw (single + diff), tooltips, legend, colors, search.
+- `report.rs` — headless report/budget/diff builders + size parsing (`parse_size`).
+- `cli.rs` — headless command implementations (report/budget/diff/snapshot/pack/logos/summary).
+- `config.rs` — portable recent-files + theme JSON beside the exe.
+- `logo.rs` — procedural logo/icon generation.
+- `main.rs` keeps the thin CLI dispatch plus the eframe GUI and `--screenshot*` modes.
 
 ## Data flow
 ```
@@ -76,8 +84,9 @@ portable; conflicts with "minimal dependencies". (We don't call or bundle it.)
 - Labels when a box is large enough; hover tooltip = name, compressed, uncompressed, ratio, path.
 
 ## Color mapping (M5, role-based)
-`uasset` / `uexp` / `ubulk` / `umap` / audio (`.bnk/.wem/.ogg/.wav`) / texture (by ext) /
-shader (`.ushaderbytecode`) / config (`.ini/.json/.uproject`) / other. Legend in treemap view.
+Nine categories (see `model::category_for_ext` / `treemap::legend`): `uexp` / `ubulk` (`.ubulk/.uptnl`) /
+`uasset/umap` / shader (`.ushaderbytecode`) / video (`.mp4/.bk2/.webm`) / audio (`.wem/.bnk/.ogg/.wav`) /
+data (`.bin`) / config (`.ini/.json/.uplugin/.uproject/.txt`) / other. Legend in treemap view.
 
 ## Validation strategy
 - Σ(pak entry compressed) ≈ pak stored size in OBB (± index/padding overhead).

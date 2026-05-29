@@ -23,6 +23,7 @@ pub fn cmd_pack(args: &[String]) -> anyhow::Result<()> {
 
 pub fn cmd_report(args: &[String]) -> anyhow::Result<()> {
     let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: report <apk> [--top N] [--json <path>]"))?;
+    reject_unknown_flags(args, &["--top", "--json"])?;
     let top = flag_value(args, "--top").and_then(|v| v.parse().ok()).unwrap_or(20);
     let a = scan::analyze(apk)?;
     let r = report::build_report(&file_name(apk), &a.files, top);
@@ -37,17 +38,27 @@ pub fn cmd_budget(args: &[String]) -> anyhow::Result<()> {
     let apk = args
         .get(2)
         .ok_or_else(|| anyhow::anyhow!("usage: budget <apk> --max <SIZE> [--max-type <type>=<SIZE> ...]"))?;
+    reject_unknown_flags(args, &["--max", "--max-type", "--json"])?;
     let max_total = match flag_value(args, "--max") {
         Some(v) => Some(report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --max value: {v}"))?),
         None => None,
     };
+    let valid_cats: Vec<&str> = treemap::legend().iter().map(|(k, _)| *k).collect();
     let mut max_type = Vec::new();
     for spec in flag_values(args, "--max-type") {
         let (cat, size) = spec
             .split_once('=')
             .ok_or_else(|| anyhow::anyhow!("--max-type expects <type>=<SIZE>, got '{spec}'"))?;
+        if !valid_cats.contains(&cat) {
+            anyhow::bail!("unknown --max-type category '{cat}'; valid: {}", valid_cats.join(", "));
+        }
         let sz = report::parse_size(size).ok_or_else(|| anyhow::anyhow!("bad size in --max-type: {size}"))?;
         max_type.push((cat.to_string(), sz));
+    }
+    // Without any limit the gate can only ever say "budget OK" — that's almost always a
+    // misconfigured CI invocation, so fail instead of silently passing.
+    if max_total.is_none() && max_type.is_empty() {
+        anyhow::bail!("budget needs at least one limit: --max <SIZE> and/or --max-type <type>=<SIZE>");
     }
     let a = scan::analyze(apk)?;
     let r = report::build_report(&file_name(apk), &a.files, 20);
@@ -74,6 +85,7 @@ pub fn cmd_diff(args: &[String]) -> anyhow::Result<()> {
     let after = args
         .get(3)
         .ok_or_else(|| anyhow::anyhow!("usage: diff <before.apk> <after.apk> [--fail-over <SIZE>] [--top N]"))?;
+    reject_unknown_flags(args, &["--fail-over", "--top", "--json"])?;
     let top = flag_value(args, "--top").and_then(|v| v.parse().ok()).unwrap_or(15);
     let ba = scan::analyze(before)?;
     let aa = scan::analyze(after)?;
@@ -84,7 +96,9 @@ pub fn cmd_diff(args: &[String]) -> anyhow::Result<()> {
     println!("\nwrote {path}");
     if let Some(v) = flag_value(args, "--fail-over") {
         let limit = report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --fail-over value: {v}"))?;
-        if dr.net_delta > limit as i64 {
+        // Compare as u64 (limit can exceed i64::MAX); only positive net growth can ever exceed a
+        // non-negative byte limit, so `limit as i64` is never used (it could go negative and flip the gate).
+        if dr.net_delta > 0 && dr.net_delta as u64 > limit {
             eprintln!("FAIL: net growth {} exceeds --fail-over {v}", treemap::human(dr.net_delta.max(0) as u64));
             std::process::exit(1);
         }
@@ -118,6 +132,25 @@ fn flag_values(args: &[String], name: &str) -> Vec<String> {
         .filter(|(_, a)| a.as_str() == name)
         .filter_map(|(i, _)| args.get(i + 1).cloned())
         .collect()
+}
+
+/// Reject any `--flag` token that isn't recognized, so a typo (`--maxx`, `--fial-over`) fails loudly
+/// instead of being silently ignored — important for the budget/diff gates run in CI. `known` lists
+/// the value-taking flags for the command; each is assumed to consume the following token.
+fn reject_unknown_flags(args: &[String], known: &[&str]) -> anyhow::Result<()> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a.starts_with("--") {
+            if known.contains(&a) {
+                i += 2; // skip this flag's value
+                continue;
+            }
+            anyhow::bail!("unknown flag '{a}'");
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn stem(path: &str) -> String {
@@ -154,7 +187,7 @@ fn fmt(n: u64) -> String {
     let len = s.len();
     let mut out = String::with_capacity(len + len / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

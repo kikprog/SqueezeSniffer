@@ -67,7 +67,7 @@ fn matches_search(name: &str, search: &str) -> bool {
     // each token as a substring, so "textur_" or "texture array" still match
     // "texture_array" (a stray separator no longer breaks the match).
     search
-        .split(|c: char| matches!(c, '_' | ' ' | '/' | '.' | '-'))
+        .split(['_', ' ', '/', '.', '-'])
         .filter(|t| !t.is_empty())
         .all(|t| lname.contains(t))
 }
@@ -167,7 +167,7 @@ pub fn draw(
     trail: &mut Vec<usize>,
     picked: &mut Option<Vec<usize>>,
 ) {
-    let matched = matches.map_or(true, |s| s.contains(&(node as *const Node as usize)));
+    let matched = matches.is_none_or(|s| s.contains(&(node as *const Node as usize)));
     let base_color = if node.is_dir { folder_cell(dark) } else { node_color(node) };
 
     if rect.width() < MIN_SIZE || rect.height() < MIN_SIZE {
@@ -175,7 +175,7 @@ pub fn draw(
         return;
     }
 
-    if pointer.map_or(false, |p| rect.contains(p)) {
+    if pointer.is_some_and(|p| rect.contains(p)) {
         *hover = Some(Hover {
             name: node.name.clone(),
             path: path.to_string(),
@@ -324,6 +324,9 @@ pub fn draw_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &Hover,
         total_h += g.size().y + gap;
     }
     w += pad * 2.0;
+    // Never exceed the available area, so neither the box nor its text spills past the panel edge.
+    let w = w.min(bounds.width());
+    let total_h = total_h.min(bounds.height());
 
     let mut pos = ptr + egui::vec2(16.0, 16.0);
     if pos.x + w > bounds.right() {
@@ -336,16 +339,17 @@ pub fn draw_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &Hover,
     painter.rect_filled(bg, Rounding::same(4.0), Color32::from_rgba_unmultiplied(18, 20, 26, 240));
     painter.rect_stroke(bg, Rounding::same(4.0), Stroke::new(1.0, Color32::from_rgb(85, 92, 105)));
 
+    let tip = painter.with_clip_rect(bg.intersect(painter.clip_rect()));
     let x = pos.x + pad;
     let mut y = pos.y + pad;
-    painter.galley(egui::pos2(x, y), g1, light);
+    tip.galley(egui::pos2(x, y), g1, light);
     y += s1.y + gap;
-    painter.galley(egui::pos2(x, y), g2, Color32::WHITE);
+    tip.galley(egui::pos2(x, y), g2, Color32::WHITE);
     y += s2.y + gap;
-    painter.galley(egui::pos2(x, y), g3, Color32::WHITE);
+    tip.galley(egui::pos2(x, y), g3, Color32::WHITE);
     if let Some(g) = g4 {
         y += s3.y + gap;
-        painter.galley(egui::pos2(x, y), g, Color32::WHITE);
+        tip.galley(egui::pos2(x, y), g, Color32::WHITE);
     }
 }
 
@@ -485,8 +489,7 @@ fn diff_color(before: u64, after: u64, percent: bool, threshold: u64, dark: bool
     if after == 0 && before > 0 {
         return Color32::from_rgb(184, 110, 196); // removed
     }
-    let delta = after as i64 - before as i64;
-    let abs = delta.unsigned_abs();
+    let abs = after.abs_diff(before); // u64, can't overflow (unlike `after as i64 - before as i64`)
     if abs < threshold {
         return if dark {
             Color32::from_rgb(72, 76, 84)
@@ -496,7 +499,7 @@ fn diff_color(before: u64, after: u64, percent: bool, threshold: u64, dark: bool
     }
     let denom = if percent { before.max(1) } else { before.max(after).max(1) };
     let frac = (abs as f32 / denom as f32).clamp(0.15, 1.0);
-    if delta > 0 {
+    if after >= before {
         Color32::from_rgb((150.0 + 85.0 * frac) as u8, (95.0 - 45.0 * frac) as u8, (95.0 - 45.0 * frac) as u8)
     } else {
         Color32::from_rgb((95.0 - 45.0 * frac) as u8, (150.0 + 70.0 * frac) as u8, (95.0 - 45.0 * frac) as u8)
@@ -526,7 +529,7 @@ pub fn draw_diff(
         return;
     }
 
-    if pointer.map_or(false, |p| rect.contains(p)) {
+    if pointer.is_some_and(|p| rect.contains(p)) {
         *hover = Some(DiffHover {
             name: node.name.clone(),
             path: path.to_string(),
@@ -605,7 +608,7 @@ pub fn draw_diff(
 
 pub fn draw_diff_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &DiffHover, font_size: f32) {
     let fs = font_size.max(11.0);
-    let delta = h.after as i64 - h.before as i64;
+    let delta = crate::diff::signed_delta(h.before, h.after);
     let status = if h.before == 0 {
         "added".to_string()
     } else if h.after == 0 {
@@ -637,8 +640,8 @@ pub fn draw_diff_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &D
     let pad = 7.0;
     let gap = 2.0;
     let (s1, s2, s3, s4) = (g1.size(), g2.size(), g3.size(), g4.size());
-    let w = s1.x.max(s2.x).max(s3.x).max(s4.x) + pad * 2.0;
-    let total_h = s1.y + s2.y + s3.y + s4.y + gap * 3.0 + pad * 2.0;
+    let w = (s1.x.max(s2.x).max(s3.x).max(s4.x) + pad * 2.0).min(bounds.width());
+    let total_h = (s1.y + s2.y + s3.y + s4.y + gap * 3.0 + pad * 2.0).min(bounds.height());
     let mut pos = ptr + egui::vec2(16.0, 16.0);
     if pos.x + w > bounds.right() {
         pos.x = (ptr.x - w - 16.0).max(bounds.left());
@@ -649,15 +652,16 @@ pub fn draw_diff_tooltip(painter: &egui::Painter, bounds: Rect, ptr: Pos2, h: &D
     let bg = Rect::from_min_size(pos, egui::vec2(w, total_h));
     painter.rect_filled(bg, Rounding::same(4.0), Color32::from_rgba_unmultiplied(18, 20, 26, 240));
     painter.rect_stroke(bg, Rounding::same(4.0), Stroke::new(1.0, Color32::from_rgb(85, 92, 105)));
+    let tip = painter.with_clip_rect(bg.intersect(painter.clip_rect()));
     let x = pos.x + pad;
     let mut y = pos.y + pad;
-    painter.galley(egui::pos2(x, y), g1, light);
+    tip.galley(egui::pos2(x, y), g1, light);
     y += s1.y + gap;
-    painter.galley(egui::pos2(x, y), g2, Color32::WHITE);
+    tip.galley(egui::pos2(x, y), g2, Color32::WHITE);
     y += s2.y + gap;
-    painter.galley(egui::pos2(x, y), g3, Color32::WHITE);
+    tip.galley(egui::pos2(x, y), g3, Color32::WHITE);
     y += s3.y + gap;
-    painter.galley(egui::pos2(x, y), g4, dcol);
+    tip.galley(egui::pos2(x, y), g4, dcol);
 }
 
 #[cfg(test)]

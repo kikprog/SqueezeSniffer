@@ -36,13 +36,13 @@ directly** — no extraction, no re-zip.
 | Start screen | Pick / drag APK + recent-files list |
 | Recent files | Portable JSON next to exe; **no result cache** (reprocess each open) |
 | Edge cases | Warn but show what we can (see below) |
-| Diff (two APKs) | Out of scope for v1 |
+| Diff (two APKs) | Out of scope for v1 — **shipped post-v1** (see PROGRESS.md roadmap) |
 
 ## Pipeline
 1. Open APK (zip). Find `assets/*.obb.png`.
 2. OBB is stored → read it in place (ranged reader); else extract once to temp.
 3. Open OBB (zip): collect loose files (path + compressed size); locate every `*.pak` + its absolute byte range.
-4. For each pak: `repak` reads the index → entries (path, compressed, uncompressed).
+4. For each pak: our ported `pak.rs` reader parses the index → entries (path, compressed, uncompressed). (No `repak` dependency — its index/sizes aren't public; see ARCHITECTURE.md.)
 5. Merge into one tree: OBB loose files + each pak replaced by its internal directory tree; group Unreal siblings.
 6. Render the nested treemap sized by compressed bytes.
 
@@ -54,6 +54,7 @@ directly** — no extraction, no re-zip.
 ## Scope
 - **In v1:** single-APK analysis, nested treemap, drill / back / home, less/more detail, role colors, hover ratios, recent files, progress bar.
 - **Out of v1 (later):** filters / tagging, APK-vs-APK diff, semantic asset-class coloring (needs header parsing), IoStore support, encrypted paks.
+  - *Update:* build-vs-build diff, sibling grouping + filters, and the headless CLI all shipped as post-v1 roadmap steps — see PROGRESS.md. IoStore + encrypted paks remain deferred.
 
 ## Milestones
 1. **Scaffold** — window + Start screen (pick/drag APK, recent list).

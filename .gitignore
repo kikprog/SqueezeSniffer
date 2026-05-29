@@ -34,3 +34,7 @@ squeezesniffer_recent.json
 /.idea
 *.iml
 /.vscode
+
+# Local-only files (personal notes, local instructions) — never committed
+*.local.md
+/.claude

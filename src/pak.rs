@@ -182,7 +182,9 @@ fn read_full_entry<R: Read>(r: &mut R, major: u32) -> Result<(u64, u64)> {
     if major >= 3 {
         if comp != 0 {
             let block_count = r.u32le()?;
-            r.skip(block_count as usize * 16)?; // each block = u64 start + u64 end
+            // u64 math so the multiply can't overflow usize on a 32-bit target (skip is still
+            // bounded by EOF on the underlying stream).
+            r.skip((block_count as u64).saturating_mul(16) as usize)?; // each block = u64 start + u64 end
         }
         let _flags = r.u8v()?;
         let _compression_block_size = r.u32le()?;
@@ -286,6 +288,13 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
         idx.read_exact(&mut enc_buf)?;
 
         let non_enc_count = idx.u32le()? as usize;
+        // A non-encoded entry is at least 48 bytes (offset+compressed+uncompressed+slot+hash), so a
+        // count larger than index_size/48 cannot fit — reject it before allocating, so a 4-byte
+        // field can't request a multi-GB Vec (the eager `with_capacity` reservation would otherwise
+        // abort the process). This is the same stream-length bound the other allocations already use.
+        if (non_enc_count as u64).saturating_mul(48) > footer.index_size {
+            bail!("non-encoded entry count {non_enc_count} exceeds index size {}", footer.index_size);
+        }
         let mut non_enc: Vec<(u64, u64)> = Vec::with_capacity(non_enc_count);
         for _ in 0..non_enc_count {
             non_enc.push(read_full_entry(&mut idx, major)?);

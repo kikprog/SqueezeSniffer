@@ -95,7 +95,7 @@ fn lcg(state: &mut u64) -> u64 {
 
 /// Recursively split a rect into a dense, varied treemap of colored tiles.
 fn treemap_fill(img: &mut RgbaImage, x: f32, y: f32, w: f32, h: f32, depth: u32, rng: &mut u64) {
-    let leaf = w < 7.0 || h < 7.0 || depth >= 7 || (depth >= 2 && lcg(rng) % 4 == 0);
+    let leaf = w < 7.0 || h < 7.0 || depth >= 7 || (depth >= 2 && lcg(rng).is_multiple_of(4));
     if leaf {
         let c = TILES[(lcg(rng) % TILES.len() as u64) as usize];
         let gap = 1.0_f32;

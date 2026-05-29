@@ -17,6 +17,16 @@ pub struct RangedReader {
 
 impl RangedReader {
     pub fn new(mut file: File, start: u64, len: u64) -> io::Result<Self> {
+        // Reject a window that doesn't actually fit in the file, so an over-claimed nested size
+        // (from an untrusted OBB/pak header) fails fast here with a clear message instead of being
+        // discovered indirectly by a short read deeper in. Also keeps `seek(End)` honest.
+        let file_len = file.metadata()?.len();
+        if start > file_len || start.checked_add(len).is_none_or(|end| end > file_len) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("ranged window [{start}, {start}+{len}) exceeds file size {file_len}"),
+            ));
+        }
         file.seek(SeekFrom::Start(start))?;
         Ok(Self {
             file,

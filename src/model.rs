@@ -51,13 +51,13 @@ impl Builder {
         let mut tu = 0u64;
         for (dname, db) in self.dirs {
             let n = db.into_node(dname);
-            tc += n.compressed;
-            tu += n.uncompressed;
+            tc = tc.saturating_add(n.compressed);
+            tu = tu.saturating_add(n.uncompressed);
             children.push(n);
         }
         for (fname, fc, fu) in self.files {
-            tc += fc;
-            tu += fu;
+            tc = tc.saturating_add(fc);
+            tu = tu.saturating_add(fu);
             children.push(Node {
                 name: fname,
                 compressed: fc,
@@ -67,7 +67,7 @@ impl Builder {
                 parts: Vec::new(),
             });
         }
-        children.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+        children.sort_by_key(|c| std::cmp::Reverse(c.compressed));
         Node {
             name,
             compressed: tc,
@@ -79,34 +79,36 @@ impl Builder {
     }
 }
 
-/// Initial view: descend through wrapper folders that contain exactly one
-/// subdirectory, stopping at the first folder with more than one subfolder.
+/// Height of the tree in edges — the `max_depth` at which the treemap fully expands it (a leaf is
+/// 0). Used to cap the depth control so it can't be raised past the data's real nesting.
+pub fn tree_depth(node: &Node) -> usize {
+    node.children.iter().map(tree_depth).max().map_or(0, |d| d + 1)
+}
+
+/// Initial view: descend through pure wrapper folders — those whose *only* child is a single
+/// subdirectory — stopping as soon as a folder has more than one child. Requiring a single child
+/// (not just a single subdirectory) means a folder holding one subdir plus loose files is left
+/// visible, so sizable sibling files aren't hidden from the first view.
 pub fn initial_nav(root: &Node) -> Vec<usize> {
     let mut nav = Vec::new();
     let mut node = root;
-    loop {
-        let dirs: Vec<usize> = node
-            .children
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.is_dir)
-            .map(|(i, _)| i)
-            .collect();
-        if dirs.len() == 1 {
-            nav.push(dirs[0]);
-            node = &node.children[dirs[0]];
-        } else {
-            break;
-        }
+    while node.children.len() == 1 && node.children[0].is_dir {
+        nav.push(0);
+        node = &node.children[0];
     }
     nav
 }
+
+/// Maximum path nesting we will build a tree for. Real Unreal asset paths are ~10-15 deep; a path
+/// with thousands of segments only comes from corrupt/crafted input (e.g. a hand-written `.sqize`),
+/// and building it would recurse per segment and overflow the stack. We drop such entries.
+pub const MAX_PATH_DEPTH: usize = 64;
 
 pub fn build_tree(root_name: &str, files: &[FileEntry]) -> Node {
     let mut b = Builder::default();
     for f in files {
         let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
+        if parts.is_empty() || parts.len() > MAX_PATH_DEPTH {
             continue;
         }
         b.insert(&parts, f.compressed, f.uncompressed);
@@ -154,17 +156,17 @@ pub fn group_assets(node: &Node) -> Node {
                 uncompressed: p.uncompressed,
             })
             .collect();
-        ap.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+        ap.sort_by_key(|p| std::cmp::Reverse(p.compressed));
         children.push(Node {
             name: stem,
-            compressed: ap.iter().map(|p| p.compressed).sum(),
-            uncompressed: ap.iter().map(|p| p.uncompressed).sum(),
+            compressed: ap.iter().map(|p| p.compressed).fold(0u64, u64::saturating_add),
+            uncompressed: ap.iter().map(|p| p.uncompressed).fold(0u64, u64::saturating_add),
             is_dir: false,
             children: Vec::new(),
             parts: ap,
         });
     }
-    children.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+    children.sort_by_key(|c| std::cmp::Reverse(c.compressed));
     Node {
         name: node.name.clone(),
         compressed: node.compressed,
@@ -225,8 +227,8 @@ pub fn filter_tree(node: &Node, hidden: &std::collections::HashSet<String>, min_
         let (mut tc, mut tu) = (0u64, 0u64);
         for c in &node.children {
             if let Some(k) = filter_tree(c, hidden, min_size) {
-                tc += k.compressed;
-                tu += k.uncompressed;
+                tc = tc.saturating_add(k.compressed);
+                tu = tu.saturating_add(k.uncompressed);
                 children.push(k);
             }
         }
@@ -273,6 +275,18 @@ mod tests {
         let nav = initial_nav(&root);
         assert_eq!(nav.len(), 1);
         assert_eq!(root.children[nav[0]].name, "wrap");
+    }
+
+    #[test]
+    fn initial_nav_keeps_loose_siblings_visible() {
+        // A folder with one subdir AND a loose file must NOT be auto-skipped, or the file vanishes.
+        let files = vec![fe("wrap/sub/f", 1, 1), fe("wrap/big.bin", 100, 100)];
+        let root = build_tree("root", &files);
+        let nav = initial_nav(&root);
+        assert_eq!(nav, vec![0]); // descends into the single wrapper "wrap"...
+        let wrap = &root.children[nav[0]];
+        assert_eq!(wrap.name, "wrap");
+        assert_eq!(wrap.children.len(), 2); // ...but stops there, so "big.bin" stays visible
     }
 
     #[test]

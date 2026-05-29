@@ -126,7 +126,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         let console_cmd = matches!(args.get(1).map(|s| s.as_str()), Some("--pack") | Some("--logos"))
-            || args.get(1).map_or(false, |s| !s.starts_with("--"));
+            || args.get(1).is_some_and(|s| !s.starts_with("--"));
         if console_cmd {
             attach_parent_console();
         }
@@ -240,6 +240,8 @@ struct DiffView {
     before_label: String,
     after_label: String,
     tree: diff::DiffNode,
+    /// Actual nesting depth of `tree` — caps the depth control (see `model::tree_depth`).
+    depth_cap: usize,
     nav: Vec<usize>,
     changes_only: bool,
     percent: bool,
@@ -250,7 +252,8 @@ impl DiffView {
     fn build(before_label: String, before_files: Vec<model::FileEntry>, after_label: String, after_files: Vec<model::FileEntry>) -> Self {
         let group = true;
         let tree = Self::make_tree(group, &before_files, &after_files);
-        Self { before_files, after_files, before_label, after_label, tree, nav: Vec::new(), changes_only: false, percent: false, group }
+        let depth_cap = diff::tree_depth(&tree);
+        Self { before_files, after_files, before_label, after_label, tree, depth_cap, nav: Vec::new(), changes_only: false, percent: false, group }
     }
     fn make_tree(group: bool, before: &[model::FileEntry], after: &[model::FileEntry]) -> diff::DiffNode {
         if group {
@@ -261,6 +264,7 @@ impl DiffView {
     }
     fn rebuild(&mut self) {
         self.tree = Self::make_tree(self.group, &self.before_files, &self.after_files);
+        self.depth_cap = diff::tree_depth(&self.tree);
     }
     fn swap(&mut self) {
         std::mem::swap(&mut self.before_files, &mut self.after_files);
@@ -274,6 +278,8 @@ struct SqueezeApp {
     diff: Option<DiffView>,
     nav: Vec<usize>,
     max_depth: usize,
+    /// Actual nesting depth of `display_root` — caps the depth control (see `model::tree_depth`).
+    depth_cap: usize,
     font_size: f32,
     error: Option<String>,
     screenshot: Option<ScreenshotJob>,
@@ -309,10 +315,12 @@ impl SqueezeApp {
         if let Ok(t) = std::env::var("SS_THEME") {
             config.theme = t;
         }
-        let max_depth = std::env::var("SS_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(3);
+        // Clamp to the same range the +/- buttons enforce, so the env path can't reach a degenerate
+        // state (e.g. SS_DEPTH=0 renders nothing) the UI can never produce.
+        let max_depth = std::env::var("SS_DEPTH").ok().and_then(|d| d.parse::<usize>().ok()).unwrap_or(3).clamp(1, 14);
         let group_siblings = true;
         let search = std::env::var("SS_SEARCH").unwrap_or_default();
-        let min_kb: u64 = std::env::var("SS_MIN").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let min_kb: u64 = std::env::var("SS_MIN").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0).min(2048);
         let hidden: std::collections::HashSet<String> = std::env::var("SS_HIDE")
             .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
             .unwrap_or_default();
@@ -328,6 +336,11 @@ impl SqueezeApp {
             None => model::Node::default(),
         };
         let nav = if nav.is_empty() { model::initial_nav(&display_root) } else { nav };
+        let depth_cap = model::tree_depth(&display_root);
+        // Clamp the starting depth to the data's real nesting (the diff tree's depth when launching
+        // straight into a comparison), so it never sits far above what the data actually has.
+        let active_cap = diff.as_ref().map_or(depth_cap, |dv| dv.depth_cap);
+        let max_depth = max_depth.min(active_cap.max(1));
         let forced = std::env::var("SS_STATUS").ok();
         let version_status = std::sync::Arc::new(std::sync::Mutex::new(match forced.as_deref() {
             Some("latest") => VersionStatus::Latest,
@@ -340,6 +353,7 @@ impl SqueezeApp {
             diff,
             nav,
             max_depth,
+            depth_cap,
             font_size: 11.0,
             error: None,
             screenshot: screenshot.map(|out| ScreenshotJob { out, frame: 0, requested: false }),
@@ -369,6 +383,8 @@ impl SqueezeApp {
                 model::filter_tree(&grouped, &self.hidden, self.min_kb * 1024).unwrap_or_default()
             };
             self.nav = model::initial_nav(&self.display_root);
+            self.depth_cap = model::tree_depth(&self.display_root);
+            self.max_depth = self.max_depth.min(self.depth_cap.max(1));
         }
     }
 
@@ -395,7 +411,9 @@ impl SqueezeApp {
         let aps = ap.to_string_lossy().to_string();
         match (scan::analyze(&bps), scan::analyze(&aps)) {
             (Ok(b), Ok(a)) => {
-                self.diff = Some(DiffView::build(file_name(&bps), b.files, file_name(&aps), a.files));
+                let dv = DiffView::build(file_name(&bps), b.files, file_name(&aps), a.files);
+                self.max_depth = self.max_depth.min(dv.depth_cap.max(1));
+                self.diff = Some(dv);
                 self.analysis = None;
                 self.error = None;
             }
@@ -664,7 +682,7 @@ impl SqueezeApp {
                     }
                     ui.add_sized([62.0, 26.0], egui::Label::new(format!("depth {}", self.max_depth)));
                     if ui.add(egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).on_hover_text("more depth").clicked() {
-                        self.max_depth = (self.max_depth + 1).min(14);
+                        self.max_depth = (self.max_depth + 1).min(self.depth_cap.max(1)); // never past the tree's real depth
                     }
                     ui.separator();
                     egui::ComboBox::from_id_salt("goto").selected_text("Go to\u{2026}").show_ui(ui, |ui| {
@@ -925,7 +943,7 @@ impl SqueezeApp {
                 }
                 ui.add_sized([62.0, 26.0], egui::Label::new(format!("depth {}", self.max_depth)));
                 if ui.add(egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).on_hover_text("more depth").clicked() {
-                    self.max_depth = (self.max_depth + 1).min(14);
+                    self.max_depth = (self.max_depth + 1).min(dv.depth_cap.max(1)); // never past the diff tree's real depth
                 }
                 ui.separator();
                 if ui.button("Swap").on_hover_text("swap Before/After").clicked() {

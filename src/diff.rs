@@ -13,6 +13,16 @@ pub struct DiffNode {
     pub children: Vec<DiffNode>,
 }
 
+/// `after - before` as a signed value that saturates instead of overflowing i64 (sizes are u64 and
+/// could, on malformed input, exceed i64::MAX). Shared by the tree, the diff report, and rendering.
+pub fn signed_delta(before: u64, after: u64) -> i64 {
+    if after >= before {
+        (after - before).min(i64::MAX as u64) as i64
+    } else {
+        -((before - after).min(i64::MAX as u64) as i64)
+    }
+}
+
 impl DiffNode {
     /// Layout weight: the larger of the two builds (keeps removed/added visible).
     pub fn size(&self) -> u64 {
@@ -20,7 +30,7 @@ impl DiffNode {
     }
 
     pub fn delta(&self) -> i64 {
-        self.after as i64 - self.before as i64
+        signed_delta(self.before, self.after)
     }
 
     /// Whether this node (or any descendant) changed beyond `threshold` bytes,
@@ -44,8 +54,8 @@ impl Builder {
     fn insert(&mut self, parts: &[&str], before: u64, after: u64) {
         if parts.len() == 1 {
             let e = self.files.entry(parts[0].to_string()).or_insert((0, 0));
-            e.0 += before;
-            e.1 += after;
+            e.0 = e.0.saturating_add(before);
+            e.1 = e.1.saturating_add(after);
         } else {
             self.dirs
                 .entry(parts[0].to_string())
@@ -60,13 +70,13 @@ impl Builder {
         let mut a = 0u64;
         for (dname, db) in self.dirs {
             let n = db.into_node(dname);
-            b += n.before;
-            a += n.after;
+            b = b.saturating_add(n.before);
+            a = a.saturating_add(n.after);
             children.push(n);
         }
         for (fname, (fb, fa)) in self.files {
-            b += fb;
-            a += fa;
+            b = b.saturating_add(fb);
+            a = a.saturating_add(fa);
             children.push(DiffNode {
                 name: fname,
                 before: fb,
@@ -75,7 +85,7 @@ impl Builder {
                 children: Vec::new(),
             });
         }
-        children.sort_by(|x, y| y.size().cmp(&x.size()));
+        children.sort_by_key(|c| std::cmp::Reverse(c.size()));
         DiffNode {
             name,
             before: b,
@@ -86,17 +96,22 @@ impl Builder {
     }
 }
 
+/// Height of the diff tree in edges (see `model::tree_depth`) — caps the diff depth control.
+pub fn tree_depth(node: &DiffNode) -> usize {
+    node.children.iter().map(tree_depth).max().map_or(0, |d| d + 1)
+}
+
 pub fn build_diff(root_name: &str, before: &[FileEntry], after: &[FileEntry]) -> DiffNode {
     let mut builder = Builder::default();
     for f in before {
         let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
-        if !parts.is_empty() {
+        if !parts.is_empty() && parts.len() <= crate::model::MAX_PATH_DEPTH {
             builder.insert(&parts, f.compressed, 0);
         }
     }
     for f in after {
         let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
-        if !parts.is_empty() {
+        if !parts.is_empty() && parts.len() <= crate::model::MAX_PATH_DEPTH {
             builder.insert(&parts, 0, f.compressed);
         }
     }
@@ -139,7 +154,7 @@ mod tests {
         let new = c.children.iter().find(|n| n.name == "new").unwrap();
         assert_eq!((new.before, new.after), (0, 10)); // added
 
-        assert!(x.changed(16 * 1024) == false || x.delta().unsigned_abs() >= 1); // grew by 20 < 16KB threshold -> unchanged-ish
+        assert!(!x.changed(16 * 1024) || x.delta().unsigned_abs() >= 1); // grew by 20 < 16KB threshold -> unchanged-ish
         assert!(gone.changed(16 * 1024)); // removed always counts
         assert!(new.changed(16 * 1024)); // added always counts
     }

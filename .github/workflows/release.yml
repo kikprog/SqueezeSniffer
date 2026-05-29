@@ -54,7 +54,7 @@ jobs:
             libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Stage binary
         shell: bash

@@ -70,9 +70,9 @@ pub fn build_report(apk: &str, files: &[FileEntry], top_n: usize) -> Report {
         .into_iter()
         .map(|(category, (c, u, n))| TypeRow { category, compressed: c, uncompressed: u, count: n })
         .collect();
-    by_type.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+    by_type.sort_by_key(|t| std::cmp::Reverse(t.compressed));
 
-    leaves.sort_by(|a, b| b.compressed.cmp(&a.compressed));
+    leaves.sort_by_key(|a| std::cmp::Reverse(a.compressed));
     leaves.truncate(top_n);
 
     Report { apk: apk.to_string(), total_compressed, total_uncompressed, asset_count, by_type, top: leaves }
@@ -101,6 +101,12 @@ pub fn parse_size(s: &str) -> Option<u64> {
     let split = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
     let n: f64 = num.trim().parse().ok()?;
+    // Reject negatives, NaN/inf, and overflow rather than letting the float->u64 cast silently
+    // saturate (a negative would become 0 and a huge value u64::MAX, flipping a CI budget/fail-over
+    // gate's meaning instead of surfacing the bad input as an error).
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
     let mult: f64 = match unit.trim().to_ascii_lowercase().as_str() {
         "" | "b" => 1.0,
         "k" | "kb" | "kib" => 1024.0,
@@ -108,7 +114,11 @@ pub fn parse_size(s: &str) -> Option<u64> {
         "g" | "gb" | "gib" => 1024.0 * 1024.0 * 1024.0,
         _ => return None,
     };
-    Some((n * mult) as u64)
+    let bytes = n * mult;
+    if bytes >= u64::MAX as f64 {
+        return None;
+    }
+    Some(bytes as u64)
 }
 
 pub struct Budget {
@@ -186,10 +196,10 @@ pub fn build_diff_report(before_name: &str, before: &[FileEntry], after_name: &s
             shrank.push(r);
         }
     }
-    grew.sort_by(|a, b| b.delta.cmp(&a.delta));
-    shrank.sort_by(|a, b| a.delta.cmp(&b.delta));
-    added.sort_by(|a, b| b.after.cmp(&a.after));
-    removed.sort_by(|a, b| b.before.cmp(&a.before));
+    grew.sort_by_key(|r| std::cmp::Reverse(r.delta));
+    shrank.sort_by_key(|a| a.delta);
+    added.sort_by_key(|r| std::cmp::Reverse(r.after));
+    removed.sort_by_key(|r| std::cmp::Reverse(r.before));
     grew.truncate(top_n);
     shrank.truncate(top_n);
     added.truncate(top_n);
@@ -249,6 +259,8 @@ mod tests {
         assert_eq!(parse_size("1.5MB"), Some((1.5 * 1024.0 * 1024.0) as u64));
         assert_eq!(parse_size("2 GB"), Some(2u64 * 1024 * 1024 * 1024));
         assert_eq!(parse_size("nope"), None);
+        assert_eq!(parse_size("-5MB"), None); // negative rejected (was silently Some(0))
+        assert_eq!(parse_size("99999999999999GB"), None); // overflow rejected (was Some(u64::MAX))
     }
 
     #[test]

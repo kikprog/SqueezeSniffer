@@ -30,7 +30,8 @@ index) — no extraction, no re-zip, no UnrealPak, no temp copies, no engine ins
   legend; hover any cell for **compressed + uncompressed + ratio + full path**.
 
 **Navigate**
-- Click a box to drill into the deepest folder under the cursor; **Back** / **Home**; depth **−/+**;
+- Click a box to drill into the deepest folder under the cursor; **Back** / **Home**; depth **−/+**
+  (capped at the data's real nesting — raising it past that has no effect, so it stops there);
   breadcrumbs; a **Go to** dropdown to reach tiny folders; adjustable label font; **System / Light /
   Dark** theme (remembered).
 
@@ -85,8 +86,8 @@ non-zero when a limit is exceeded (for CI). `--json <path>` overrides the JSON l
 
 ## How it works
 
-1. The APK is a ZIP → find `assets/*.obb.png` (Unreal stores the OBB disguised as a PNG, so it
-   is *stored*, not compressed).
+1. The APK is a ZIP → find the entry whose name ends in `.obb.png` (normally `assets/*.obb.png`;
+   Unreal stores the OBB disguised as a PNG, so it is *stored*, not compressed).
 2. The OBB is a ZIP → list loose files (compressed size from the directory) and locate the
    `.pak`(s). Because both are *stored*, byte ranges compose, so we read everything in place.
 3. Parse each `.pak` **index** to get every entry's compressed + uncompressed size (no
@@ -105,7 +106,7 @@ cargo build --release
 ```
 
 The release profile statically links the MSVC C runtime (`.cargo/config.toml`), producing a
-single self-contained `target/release/squeezesniffer.exe` (~4 MB) that needs no runtime, engine,
+single self-contained `target/release/squeezesniffer.exe` (~4.6 MB) that needs no runtime, engine,
 or DLLs.
 
 ## Releasing

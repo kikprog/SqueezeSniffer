@@ -7,9 +7,26 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --verbose
-      - run: cargo test --verbose
+        with:
+          components: clippy
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+
+      # (No `cargo fmt --check`: the source deliberately uses compact one-liners that differ from
+      # rustfmt defaults; clippy still gates lint regressions.)
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo build --locked --verbose
+      - run: cargo test --locked --verbose
