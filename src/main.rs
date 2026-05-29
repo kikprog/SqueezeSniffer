@@ -405,6 +405,7 @@ struct SqueezeApp {
     search: String,
     hidden: std::collections::HashSet<String>,
     min_kb: u64,
+    menu_target: Option<(String, String)>, // (name without extension, in-APK path) for the right-click menu
 }
 
 struct ScreenshotJob {
@@ -469,6 +470,7 @@ impl SqueezeApp {
             search,
             hidden,
             min_kb,
+            menu_target: None,
         }
     }
 
@@ -566,6 +568,10 @@ fn pick_apk() -> Option<String> {
 
 fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
+fn name_no_ext(name: &str) -> String {
+    name.rsplit_once('.').map(|(stem, _)| stem.to_string()).unwrap_or_else(|| name.to_string())
 }
 
 fn version_label(ui: &mut egui::Ui, status: &VersionStatus) {
@@ -840,9 +846,27 @@ impl SqueezeApp {
                         }
                     }
                 }
+                if resp.secondary_clicked() {
+                    self.menu_target = hover.as_ref().map(|h| (name_no_ext(&h.name), h.path.clone()));
+                }
                 if let (Some(ptr), Some(h)) = (pointer, hover.as_ref()) {
                     treemap::draw_tooltip(&painter, resp.rect, ptr, h, self.font_size);
                 }
+                resp.context_menu(|ui| match &self.menu_target {
+                    Some((name, path)) => {
+                        if ui.button(format!("Copy name:  {name}")).clicked() {
+                            ui.ctx().copy_text(name.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Copy in-APK path").on_hover_text(path.as_str()).clicked() {
+                            ui.ctx().copy_text(path.clone());
+                            ui.close_menu();
+                        }
+                    }
+                    None => {
+                        ui.label("right-click an asset");
+                    }
+                });
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(50.0);
