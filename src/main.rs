@@ -406,6 +406,7 @@ struct SqueezeApp {
     hidden: std::collections::HashSet<String>,
     min_kb: u64,
     menu_target: Option<(String, String)>, // (name without extension, in-APK path) for the right-click menu
+    show_about: bool,
 }
 
 struct ScreenshotJob {
@@ -471,6 +472,7 @@ impl SqueezeApp {
             hidden,
             min_kb,
             menu_target: None,
+            show_about: std::env::var("SS_ABOUT").is_ok(),
         }
     }
 
@@ -686,6 +688,26 @@ impl eframe::App for SqueezeApp {
         } else {
             self.show_single(ctx, dark);
         }
+        egui::Window::new("About SqueezeSniffer")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut self.show_about)
+            .show(ctx, |ui| {
+                ui.heading(concat!("SqueezeSniffer  v", env!("CARGO_PKG_VERSION")));
+                ui.label("Treemap analyzer for Unreal Engine game APKs - true compressed footprint.");
+                ui.add_space(8.0);
+                ui.label("Copyright (C) 2026 kikprog");
+                ui.horizontal(|ui| {
+                    ui.label("License:");
+                    ui.hyperlink_to("GPL-3.0-or-later", "https://www.gnu.org/licenses/gpl-3.0.html");
+                });
+                ui.hyperlink_to("Source & releases on GitHub", "https://github.com/kikprog/SqueezeSniffer");
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label("Pak reader ported from trumank/repak (MIT / Apache-2.0).");
+                ui.label("Built with egui / eframe.");
+                ui.label("Full third-party notices: THIRD-PARTY-NOTICES.md");
+            });
         self.drive_screenshot(ctx);
     }
 }
@@ -706,6 +728,7 @@ impl SqueezeApp {
         let mut search = self.search.clone();
         let mut min_kb = self.min_kb;
         let mut toggle_cat: Option<String> = None;
+        let mut open_about = false;
         let in_shot = self.screenshot.is_some();
 
         ctx.input(|i| {
@@ -775,6 +798,9 @@ impl SqueezeApp {
                 }
                 ui.separator();
                 version_label(ui, &vstatus);
+                if ui.small_button("About").clicked() {
+                    open_about = true;
+                }
             });
         });
 
@@ -916,6 +942,9 @@ impl SqueezeApp {
         }
         if needs_rebuild {
             self.rebuild_view();
+        }
+        if open_about {
+            self.show_about = true;
         }
         if go_home {
             self.nav.clear();
