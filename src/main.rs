@@ -920,6 +920,14 @@ impl SqueezeApp {
                     go_back = true;
                 }
                 ui.separator();
+                if ui.add(egui::Button::new("-").min_size(egui::vec2(32.0, 26.0))).on_hover_text("less depth").clicked() {
+                    self.max_depth = self.max_depth.saturating_sub(1).max(1);
+                }
+                ui.add_sized([62.0, 26.0], egui::Label::new(format!("depth {}", self.max_depth)));
+                if ui.add(egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).on_hover_text("more depth").clicked() {
+                    self.max_depth = (self.max_depth + 1).min(14);
+                }
+                ui.separator();
                 if ui.button("Swap").on_hover_text("swap Before/After").clicked() {
                     swap = true;
                 }
