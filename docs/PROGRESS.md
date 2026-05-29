@@ -5,6 +5,18 @@
 > *where we are*. Keep it updated as milestones progress.
 
 ## Current status
+- **v0.1.6 (2026-05-30)** — pak coverage + encryption. **V8A** support (per-entry compression index is
+  `u8`, not `u32`; A/B distinction carried from footer detection) — versions V3–V11 now decode.
+  **AES-256-ECB encrypted-index decryption** when a 32-byte key is supplied (index/FDI only, never asset
+  data): typed `EncryptedNeedsKey` (no key) and `WrongKey` (decrypt+parse failed) errors; key via GUI
+  prompt (re-keyable APK sources only — a `.sqize` can't be re-keyed), CLI `--key`/`--key-file`, or
+  `$SS_AES_KEY`; `parse_aes_key` accepts hex or UE base64. Incomplete-scan integrity: a skipped encrypted
+  pak sets `Analysis::needs_key` + a warning; report/budget/diff print warnings and budget/diff exit 1
+  (refuse to certify) on an incomplete scan; `snapshot` persists `needs_key` and prints `(PARTIAL)`. New
+  deps `aes` + `base64` (pure Rust). Reviewed (multi-agent /code-review high): 7 findings fixed + 4
+  regressions caught and fixed. **Validated on real APKs** (encrypted decrypt + V8A) by the user.
+  Deferred: index-hash verification (closes the rare wrong-key-that-still-parses; needs a real sample to
+  pin the plaintext-vs-ciphertext span), IoStore `.utoc`. Merged `feat/v8a-aes-index` → main; tag `v0.1.6`.
 - **v0.1.5 (2026-05-29)** — second (multi-agent) review pass + fixes. Hardened the untrusted-input
   path: bounded the `non_enc_count` pak allocation (was an unbounded `with_capacity` → OOM/abort),
   capped path-depth recursion in `build_tree`/`build_diff` (`MAX_PATH_DEPTH`, stops a crafted `.sqize`
@@ -105,13 +117,14 @@
 2. **Sibling grouping + filters** — ✅ done (step 2). Group `.uasset`/`.uexp`/`.ubulk`/`.uptnl` per asset (on by default, toggle, dominant-part color, breakdown tooltip). Filters: **name search** (case-insensitive, separator-tolerant tokens, dims non-matches + auto-expands matched branches past the depth limit), **legend type toggle**, **min-size slider**. Bottom bar split into two rows. ("Color by compression ratio" was offered but not chosen — easy to add.)
 3. **Polish** — exe icon ✅, theme persist ✅. Per user (2026-05-29): keyboard nav **dropped** (low ROI vs the cost of making shortcuts discoverable); filter persistence **dropped**; window size/pos is **optional** and only with a safe fallback (restore size clamped to a minimum; restore position only if it lands on a connected monitor, else center the primary display).
 4. **CLI / headless report + size budget** — ✅ done (step 4, brought forward). `report` (totals, by-type, top assets), `budget` (`--max`, repeatable `--max-type cat=SIZE`; exit 1 on overage for CI), `diff` (`--fail-over SIZE`). Human table + JSON sidecar (`--json` overrides path); size parsing (`50MB`/`1.5GB`/raw bytes). Windows GUI-subsystem binary re-attaches to the parent console so CLI output shows in a terminal (no-op when redirected/double-clicked).
-- Format coverage (IoStore `.utoc/.ucas`, encrypted paks): still deferred.
+- Format coverage: encrypted classic pak ✅ (key-supplied, v0.1.6); IoStore `.utoc/.ucas` still deferred.
 
 ## Next action
-- v0.1.5 shipped (second review pass + depth-cap UX). Optional remaining: IoStore (`.utoc/.ucas`) +
-  encrypted-pak coverage; the rare V8A pak compression-field quirk; "color by compression ratio" filter;
-  window size/pos with a safe fallback. Optional code-quality follow-ups deferred from the review:
-  single-source category/color table, tree-walk / `current_node` / toolbar de-duplication, per-frame
-  search-set caching, config `%APPDATA%` fallback.
+- v0.1.6 shipped (V8A + AES encrypted-index decryption). Optional remaining: IoStore (`.utoc/.ucas`);
+  index-hash verification (closes the rare wrong-key-that-still-parses; needs a real encrypted sample to
+  pin the hashed-span semantics); "color by compression ratio" filter; window size/pos with a safe
+  fallback. Optional code-quality follow-ups deferred from review: single-source category/color table,
+  tree-walk / `current_node` / toolbar de-duplication, per-frame search-set caching, config `%APPDATA%`
+  fallback. (Private, never in-repo: the lib.so AES-key extractor.)
 - Cut a release with `cargo release patch` (bumps `Cargo.toml`, commits, tags `vX.Y.Z`, pushes → the
   multi-platform Release workflow).
