@@ -59,6 +59,10 @@ trait Rd: Read {
     /// Unreal FString: i32 length. Negative => UTF-16 (abs len), positive => UTF-8/ASCII.
     fn fstring(&mut self) -> io::Result<String> {
         let len = self.i32le()?;
+        const MAX: i32 = 4 * 1024 * 1024; // 4 MiB — far beyond any real mount point / path
+        if !(-MAX..=MAX).contains(&len) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "FString length out of range"));
+        }
         if len < 0 {
             let n = (-len) as usize;
             let mut chars = Vec::with_capacity(n);
@@ -219,6 +223,13 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
     }
     let major = footer.version_major;
 
+    // Sizes/offsets below come from the (untrusted) pak; bound every allocation against the
+    // actual stream length so a corrupt header can't trigger a huge/OOM allocation.
+    let stream_len = r.seek(SeekFrom::End(0))?;
+    let in_bounds = |offset: u64, size: u64| offset.checked_add(size).is_some_and(|end| end <= stream_len);
+    if !in_bounds(footer.index_offset, footer.index_size) {
+        bail!("pak index range out of bounds (offset {} size {} > {stream_len})", footer.index_offset, footer.index_size);
+    }
     r.seek(SeekFrom::Start(footer.index_offset))?;
     let mut idx_buf = vec![0u8; footer.index_size as usize];
     r.read_exact(&mut idx_buf).context("read primary index")?;
@@ -245,6 +256,9 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
             let fdi_offset = idx.u64le()?;
             let fdi_size = idx.u64le()?;
             idx.skip(20)?; // hash
+            if !in_bounds(fdi_offset, fdi_size) {
+                bail!("full directory index out of bounds (offset {fdi_offset} size {fdi_size} > {stream_len})");
+            }
             r.seek(SeekFrom::Start(fdi_offset))?;
             let mut fdi_buf = vec![0u8; fdi_size as usize];
             r.read_exact(&mut fdi_buf)
@@ -265,6 +279,9 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
         }
 
         let enc_size = idx.u32le()? as usize;
+        if enc_size as u64 > footer.index_size {
+            bail!("encoded-entries blob ({enc_size}) larger than the index ({})", footer.index_size);
+        }
         let mut enc_buf = vec![0u8; enc_size];
         idx.read_exact(&mut enc_buf)?;
 

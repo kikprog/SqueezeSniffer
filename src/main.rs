@@ -752,7 +752,7 @@ impl SqueezeApp {
         let mut drill_path: Option<Vec<usize>> = None;
         let mut group_siblings = self.group_siblings;
         let mut search = self.search.clone();
-        let mut min_kb = self.min_kb;
+        let mut min_committed = false;
         let mut toggle_cat: Option<String> = None;
         let mut open_about = false;
         let in_shot = self.screenshot.is_some();
@@ -846,8 +846,12 @@ impl SqueezeApp {
                     }
                     ui.separator();
                     ui.label("Min");
-                    ui.add(egui::Slider::new(&mut min_kb, 0..=2048).suffix(" KB"))
-                        .on_hover_text("hide files smaller than this");
+                    let min_resp = ui
+                        .add(egui::Slider::new(&mut self.min_kb, 0..=2048).suffix(" KB"))
+                        .on_hover_text("hide files smaller than this (applied on release)");
+                    if min_resp.drag_stopped() || (min_resp.changed() && !min_resp.dragged()) {
+                        min_committed = true;
+                    }
                 });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
@@ -893,7 +897,14 @@ impl SqueezeApp {
                 let mut picked = None;
                 let mut trail = Vec::new();
                 let search_lower = search.to_lowercase();
-                treemap::draw(&painter, node, resp.rect, 0, self.max_depth, "", pointer, self.font_size, dark, &search_lower, &mut hover, &mut trail, &mut picked);
+                let mut match_set = std::collections::HashSet::new();
+                let matches = if search_lower.is_empty() {
+                    None
+                } else {
+                    treemap::collect_matches(node, &search_lower, &mut match_set);
+                    Some(&match_set)
+                };
+                treemap::draw(&painter, node, resp.rect, 0, self.max_depth, "", pointer, self.font_size, dark, matches, &mut hover, &mut trail, &mut picked);
                 if resp.clicked() {
                     if let Some(p) = picked {
                         if !p.is_empty() {
@@ -959,8 +970,7 @@ impl SqueezeApp {
             self.group_siblings = group_siblings;
             needs_rebuild = true;
         }
-        if min_kb != self.min_kb {
-            self.min_kb = min_kb;
+        if min_committed {
             needs_rebuild = true;
         }
         if let Some(cat) = toggle_cat {

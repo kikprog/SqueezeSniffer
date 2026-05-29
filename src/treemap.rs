@@ -72,15 +72,25 @@ fn matches_search(name: &str, search: &str) -> bool {
         .all(|t| lname.contains(t))
 }
 
-/// True when this node (or, for a folder, any descendant) matches the active search.
-fn node_matched(node: &Node, search: &str) -> bool {
-    if search.is_empty() {
-        true
-    } else if node.is_dir {
-        node.children.iter().any(|c| node_matched(c, search))
+/// Build the set of node identities (by address) that match the search — a folder "matches"
+/// if any descendant does. Precomputed once per frame so `draw` is O(1) per node instead of
+/// re-walking each subtree.
+pub fn collect_matches(node: &Node, search: &str, set: &mut std::collections::HashSet<usize>) -> bool {
+    let hit = if node.is_dir {
+        let mut any = false;
+        for c in &node.children {
+            if collect_matches(c, search, set) {
+                any = true;
+            }
+        }
+        any
     } else {
         matches_search(&node.name, search)
+    };
+    if hit {
+        set.insert(node as *const Node as usize);
     }
+    hit
 }
 
 fn dim_if(base: Color32, matched: bool) -> Color32 {
@@ -152,12 +162,12 @@ pub fn draw(
     pointer: Option<Pos2>,
     font_size: f32,
     dark: bool,
-    search: &str,
+    matches: Option<&std::collections::HashSet<usize>>,
     hover: &mut Option<Hover>,
     trail: &mut Vec<usize>,
     picked: &mut Option<Vec<usize>>,
 ) {
-    let matched = node_matched(node, search);
+    let matched = matches.map_or(true, |s| s.contains(&(node as *const Node as usize)));
     let base_color = if node.is_dir { folder_cell(dark) } else { node_color(node) };
 
     if rect.width() < MIN_SIZE || rect.height() < MIN_SIZE {
@@ -181,7 +191,7 @@ pub fn draw(
 
     let is_leaf = !node.is_dir || node.children.is_empty();
     // When searching, expand matched folders past the depth limit to reveal the matches.
-    let expand = !is_leaf && (depth < max_depth || (!search.is_empty() && matched));
+    let expand = !is_leaf && (depth < max_depth || (matches.is_some() && matched));
 
     if !expand {
         let col = dim_if(base_color, matched);
@@ -240,7 +250,7 @@ pub fn draw(
             format!("{}/{}", path, child.name)
         };
         trail.push(t);
-        draw(painter, child, cr, depth + 1, max_depth, &child_path, pointer, font_size, dark, search, hover, trail, picked);
+        draw(painter, child, cr, depth + 1, max_depth, &child_path, pointer, font_size, dark, matches, hover, trail, picked);
         trail.pop();
     }
 }
