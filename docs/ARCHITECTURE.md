@@ -19,7 +19,8 @@
   and our pak reader read nested data in place (valid while the nested data is *stored*).
 - `pak.rs` — our read-only pak index reader: footer trial-by-version → primary index →
   full directory index → encoded-entries blob; yields `(path, compressed, uncompressed)` per
-  entry. Unencrypted only; no decompression, no Oodle, no AES.
+  entry. Versions V3–V11 (incl. the V8A `u8`-compression-index variant). No asset decompression /
+  Oodle; AES-256-ECB decryption of the *index* only, when a key is supplied.
 - `model.rs` — `Node` size tree (dir/file, compressed + uncompressed) + `build_tree`,
   `initial_nav`, sibling grouping (`group_assets`/`group_files`), `filter_tree`, `node_category`.
 - `scan.rs` — pipeline `analyze()`: find OBB in APK → walk OBB (loose files + locate paks) →
@@ -58,7 +59,11 @@ APK file
   flags u32, then var-int offset/uncompressed/compressed); if < 0, it indexes the non-encoded
   list. `i32::MIN` = deleted sentinel (skipped). We keep compressed + uncompressed; ignore
   block lists (not needed for sizes).
-- **Unencrypted only.** Reading the index needs no decompression, so no Oodle/AES — the tool
+- **Encryption.** Reading sizes needs no *decompression* (no Oodle), but the index itself may be
+  AES-256-ECB encrypted (the footer `encrypted` flag). When a 32-byte key is supplied we decrypt the
+  primary index and full-directory-index buffers in place (16-byte blocks) before parsing; a wrong
+  key fails the FString bounds check and is reported, not crashed. Without a key, an encrypted pak
+  surfaces via `Analysis::needs_key` so the UI can prompt. We never decrypt asset data — the tool
   stays offline and self-contained.
 
 ## In-place reads (no temp copies)

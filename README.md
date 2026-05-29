@@ -90,9 +90,16 @@ non-zero when a limit is exceeded (for CI). `--json <path>` overrides the JSON l
    Unreal stores the OBB disguised as a PNG, so it is *stored*, not compressed).
 2. The OBB is a ZIP → list loose files (compressed size from the directory) and locate the
    `.pak`(s). Because both are *stored*, byte ranges compose, so we read everything in place.
-3. Parse each `.pak` **index** to get every entry's compressed + uncompressed size (no
-   decompression, no AES, no Oodle).
+3. Parse each `.pak` **index** to get every entry's compressed + uncompressed size (no asset
+   decompression, no Oodle). If a pak's index is AES-encrypted, supply the key (see below) and we
+   decrypt just the small index — never the asset data.
 4. Merge into one tree and draw it.
+
+Pak versions **V3–V11** are handled (UE4 through UE5), including the V8A footer/`u8`-compression-index
+variant. **Encrypted indexes:** paste the AES-256 key (hex or UE's base64 `.ini` form) in the field
+that appears, pass `--key <hex|base64>` / `--key-file <path>` on the CLI, or set `$SS_AES_KEY`; a
+wrong/absent key is reported clearly rather than crashing. SqueezeSniffer never extracts keys — you
+provide the key for builds you own.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and the pak-format notes,
 and [`docs/PLAN.md`](docs/PLAN.md) / [`docs/PROGRESS.md`](docs/PROGRESS.md) for scope and status.
@@ -126,7 +133,8 @@ attached. It never publishes to crates.io. macOS builds are unsigned (first laun
 
 ## Limitations
 
-- Classic `.pak` only (no IoStore `.utoc/.ucas` yet); unencrypted paks only.
+- Classic `.pak` only (no IoStore `.utoc/.ucas` yet). Encrypted indexes are supported **only when
+  you provide the AES key** (the tool does not recover keys).
 - Assumes the OBB and pak are *stored* inside their containers (the normal Unreal Android case);
   deflated containers are reported with a clear message rather than handled.
 

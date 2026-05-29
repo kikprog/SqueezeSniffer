@@ -6,10 +6,63 @@
 //! encoded-entries blob, and the encoded/full entry decode) is ported from
 //! trumank/repak (MIT/Apache-2.0). Encrypted indexes are not supported.
 
+use aes::cipher::{BlockDecrypt, KeyInit};
 use anyhow::{bail, Context, Result};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 const MAGIC: u32 = 0x5A6F12E1;
+
+/// Returned by [`read_index`] when the pak index is AES-encrypted but no key was supplied, so a
+/// caller can prompt for the key instead of treating it as a generic, unrecoverable failure.
+#[derive(Debug)]
+pub struct EncryptedNeedsKey;
+impl std::fmt::Display for EncryptedNeedsKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pak index is encrypted; an AES key is required")
+    }
+}
+impl std::error::Error for EncryptedNeedsKey {}
+
+/// Returned (as error context) when a key *was* supplied for an encrypted index but decryption +
+/// parse failed — i.e. the key was almost certainly wrong. Lets callers re-prompt and distinguish
+/// this from a genuinely corrupt/unsupported (unencrypted) pak. NOTE: we do not verify the index
+/// hash (the footer SHA-1's plaintext-vs-ciphertext semantics need a real encrypted sample to pin
+/// down), so a wrong key whose garbage happens to parse is not caught here — only parse failures are.
+#[derive(Debug)]
+pub struct WrongKey;
+impl std::fmt::Display for WrongKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // We can't be certain it's the key vs. an unsupported layout without hash verification, so
+        // the message names both possibilities rather than confidently blaming the key.
+        f.write_str("could not parse the decrypted index (wrong AES key or unsupported encrypted layout)")
+    }
+}
+impl std::error::Error for WrongKey {}
+
+/// Decrypt an AES-256-ECB region in place (UE encrypts only the index/TOC, 16-byte aligned).
+fn decrypt_blocks(cipher: &aes::Aes256, buf: &mut [u8]) {
+    for chunk in buf.chunks_exact_mut(16) {
+        cipher.decrypt_block(aes::Block::from_mut_slice(chunk));
+    }
+}
+
+/// Parse an AES-256 key given as hex (optionally `0x`-prefixed, 64 hex chars, whitespace-tolerant)
+/// or base64 (UE's `.ini` `EncryptionKey` form). Returns the 32 raw bytes, or None if it isn't a
+/// valid 32-byte key.
+pub fn parse_aes_key(s: &str) -> Option<[u8; 32]> {
+    let s = s.trim();
+    let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+    let hex_clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    if hex_clean.len() == 64 && hex_clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = [0u8; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex_clean[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        return Some(out);
+    }
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(s).ok()?.try_into().ok()
+}
 
 #[derive(Clone)]
 pub struct PakEntry {
@@ -89,6 +142,8 @@ struct Footer {
     index_offset: u64,
     index_size: u64,
     encrypted: bool,
+    /// V8A only: the per-entry compression-method index is a `u8` (every other version uses `u32`).
+    compression_index_u8: bool,
 }
 
 /// Footer byte size for a (major, #compression-names, frozen) candidate.
@@ -162,6 +217,9 @@ fn read_footer<R: Read + Seek>(r: &mut R) -> Result<Footer> {
                 index_offset,
                 index_size,
                 encrypted,
+                // V8A is the V8 footer variant with 4 compression-method names; it uses a u8
+                // compression index. V8B (5 names) and everything else use u32.
+                compression_index_u8: major == 8 && names == 4,
             });
         }
         last = format!("magic={:#x} file_major={} (tried {})", magic, file_major, major);
@@ -170,11 +228,12 @@ fn read_footer<R: Read + Seek>(r: &mut R) -> Result<Footer> {
 }
 
 /// Full (non-encoded) index entry -> (uncompressed, compressed).
-fn read_full_entry<R: Read>(r: &mut R, major: u32) -> Result<(u64, u64)> {
+fn read_full_entry<R: Read>(r: &mut R, major: u32, comp_u8: bool) -> Result<(u64, u64)> {
     let _offset = r.u64le()?;
     let compressed = r.u64le()?;
     let uncompressed = r.u64le()?;
-    let comp = r.u32le()?; // compression slot (U32 for all versions except the rare V8A)
+    // Compression-method slot: u8 on V8A, u32 everywhere else.
+    let comp = if comp_u8 { r.u8v()? as u32 } else { r.u32le()? };
     if major == 1 {
         let _timestamp = r.u64le()?;
     }
@@ -218,11 +277,29 @@ fn read_encoded_entry<R: Read>(r: &mut R) -> Result<(u64, u64)> {
     Ok((uncompressed, compressed))
 }
 
-pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
+pub fn read_index<R: Read + Seek>(r: &mut R, key: Option<&[u8; 32]>) -> Result<PakIndex> {
     let footer = read_footer(r)?;
-    if footer.encrypted {
-        bail!("encrypted pak index is not supported");
+    // The index (and full directory index) may be AES-256-ECB encrypted. We only ever decrypt the
+    // small index, never asset data. Without a key, return a typed error so the UI can prompt.
+    let cipher = if footer.encrypted {
+        match key {
+            Some(k) => Some(aes::Aes256::new_from_slice(k).expect("AES-256 key is 32 bytes")),
+            None => return Err(EncryptedNeedsKey.into()),
+        }
+    } else {
+        None
+    };
+    match read_index_inner(r, &footer, cipher.as_ref()) {
+        Ok(index) => Ok(index),
+        // Failing to parse an index we *did* decrypt almost always means the key was wrong (garbage
+        // plaintext). Tag it WrongKey so the UI re-prompts and the CLI doesn't conflate it with an
+        // unencrypted-but-corrupt pak. (Unencrypted failures pass through unchanged.)
+        Err(e) if footer.encrypted && key.is_some() => Err(e.context(WrongKey)),
+        Err(e) => Err(e),
     }
+}
+
+fn read_index_inner<R: Read + Seek>(r: &mut R, footer: &Footer, cipher: Option<&aes::Aes256>) -> Result<PakIndex> {
     let major = footer.version_major;
 
     // Sizes/offsets below come from the (untrusted) pak; bound every allocation against the
@@ -235,6 +312,9 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
     r.seek(SeekFrom::Start(footer.index_offset))?;
     let mut idx_buf = vec![0u8; footer.index_size as usize];
     r.read_exact(&mut idx_buf).context("read primary index")?;
+    if let Some(c) = cipher {
+        decrypt_blocks(c, &mut idx_buf);
+    }
     let mut idx = Cursor::new(idx_buf);
 
     let mount_point = idx.fstring()?;
@@ -265,6 +345,9 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
             let mut fdi_buf = vec![0u8; fdi_size as usize];
             r.read_exact(&mut fdi_buf)
                 .context("read full directory index")?;
+            if let Some(c) = cipher {
+                decrypt_blocks(c, &mut fdi_buf);
+            }
             let mut fdi = Cursor::new(fdi_buf);
             let dir_count = fdi.u32le()?;
             for _ in 0..dir_count {
@@ -297,7 +380,7 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
         }
         let mut non_enc: Vec<(u64, u64)> = Vec::with_capacity(non_enc_count);
         for _ in 0..non_enc_count {
-            non_enc.push(read_full_entry(&mut idx, major)?);
+            non_enc.push(read_full_entry(&mut idx, major, footer.compression_index_u8)?);
         }
 
         let mut enc = Cursor::new(enc_buf);
@@ -323,7 +406,7 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
     } else {
         for _ in 0..entry_count {
             let path = idx.fstring()?;
-            let (uncompressed, compressed) = read_full_entry(&mut idx, major)?;
+            let (uncompressed, compressed) = read_full_entry(&mut idx, major, footer.compression_index_u8)?;
             entries.push(PakEntry {
                 path,
                 compressed,
@@ -337,4 +420,38 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<PakIndex> {
         mount_point,
         entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_aes_key;
+    use base64::Engine;
+
+    #[test]
+    fn aes_key_hex_and_base64() {
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(parse_aes_key(&hex), Some(key)); // 64 hex chars
+        assert_eq!(parse_aes_key(&format!("0x{hex}")), Some(key)); // 0x prefix
+        assert_eq!(parse_aes_key(&format!("  {hex}  ")), Some(key)); // trimmed
+        let b64 = base64::engine::general_purpose::STANDARD.encode(key);
+        assert_eq!(parse_aes_key(&b64), Some(key)); // UE .ini base64 form
+        assert_eq!(parse_aes_key("deadbeef"), None); // too short
+        assert_eq!(parse_aes_key("not a key"), None); // garbage
+    }
+
+    #[test]
+    fn aes_ecb_decrypt_inverts_encrypt() {
+        use aes::cipher::{BlockEncrypt, KeyInit};
+        let key: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(7));
+        let cipher = aes::Aes256::new_from_slice(&key).unwrap();
+        let plain: Vec<u8> = (0..48u8).collect(); // 3 AES blocks
+        let mut buf = plain.clone();
+        for chunk in buf.chunks_exact_mut(16) {
+            cipher.encrypt_block(aes::Block::from_mut_slice(chunk));
+        }
+        assert_ne!(buf, plain); // actually encrypted
+        super::decrypt_blocks(&cipher, &mut buf);
+        assert_eq!(buf, plain); // decrypt_blocks round-trips it
+    }
 }

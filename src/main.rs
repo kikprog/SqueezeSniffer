@@ -178,7 +178,7 @@ fn main() -> anyhow::Result<()> {
         Some("budget") => cli::cmd_budget(&args)?,
         Some("diff") => cli::cmd_diff(&args)?,
         Some("snapshot") => cli::cmd_snapshot(&args)?,
-        Some(path) => cli::cmd_summary(path)?,
+        Some(_) => cli::cmd_summary(&args)?,
         None => {
             run_gui(None, None, Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
@@ -246,6 +246,12 @@ struct DiffView {
     changes_only: bool,
     percent: bool,
     group: bool,
+    /// Source paths (interactive Compare only) so the diff can be re-analyzed with an AES key.
+    before_path: Option<String>,
+    after_path: Option<String>,
+    /// Carried from the analyses so an incomplete (encrypted-pak) diff isn't silent.
+    needs_key: bool,
+    warnings: Vec<String>,
 }
 
 impl DiffView {
@@ -253,7 +259,11 @@ impl DiffView {
         let group = true;
         let tree = Self::make_tree(group, &before_files, &after_files);
         let depth_cap = diff::tree_depth(&tree);
-        Self { before_files, after_files, before_label, after_label, tree, depth_cap, nav: Vec::new(), changes_only: false, percent: false, group }
+        Self {
+            before_files, after_files, before_label, after_label, tree, depth_cap,
+            nav: Vec::new(), changes_only: false, percent: false, group,
+            before_path: None, after_path: None, needs_key: false, warnings: Vec::new(),
+        }
     }
     fn make_tree(group: bool, before: &[model::FileEntry], after: &[model::FileEntry]) -> diff::DiffNode {
         if group {
@@ -293,6 +303,9 @@ struct SqueezeApp {
     min_kb: u64,
     menu_target: Option<(String, String)>, // (name without extension, in-APK path) for the right-click menu
     show_about: bool,
+    aes_key: Option<[u8; 32]>,   // AES key for decrypting an encrypted pak index, once supplied
+    key_input: String,           // text field backing the "enter AES key" prompt
+    last_path: Option<String>,   // last opened APK path, so we can re-open it after a key is entered
 }
 
 struct ScreenshotJob {
@@ -348,6 +361,9 @@ impl SqueezeApp {
             Some("unknown") => VersionStatus::Unknown,
             _ => VersionStatus::Checking,
         }));
+        // Compute before `analysis` is moved into the struct below.
+        let last_path = analysis.as_ref().map(|a| a.apk_path.clone());
+        let aes_key = std::env::var("SS_AES_KEY").ok().and_then(|s| pak::parse_aes_key(&s));
         Self {
             analysis,
             diff,
@@ -367,6 +383,9 @@ impl SqueezeApp {
             min_kb,
             menu_target: None,
             show_about: std::env::var("SS_ABOUT").is_ok(),
+            aes_key,
+            key_input: String::new(),
+            last_path,
         }
     }
 
@@ -389,7 +408,8 @@ impl SqueezeApp {
     }
 
     fn open(&mut self, path: &str) {
-        match scan::analyze(path) {
+        self.last_path = Some(path.to_string());
+        match scan::analyze_with_key(path, self.aes_key.as_ref()) {
             Ok(a) => {
                 self.analysis = Some(a);
                 self.diff = None;
@@ -402,6 +422,58 @@ impl SqueezeApp {
         }
     }
 
+    /// Parse the key from the prompt field and re-open the current APK with it.
+    fn apply_key(&mut self) {
+        match pak::parse_aes_key(&self.key_input) {
+            Some(k) => {
+                self.aes_key = Some(k);
+                self.error = None;
+                if let Some(p) = self.last_path.clone() {
+                    self.open(&p);
+                }
+            }
+            None => self.error = Some("Invalid AES key — expected 32-byte hex (64 chars) or base64.".to_string()),
+        }
+    }
+
+    /// Re-analyze both diff sources with the key from the prompt field and rebuild the diff.
+    fn apply_key_diff(&mut self) {
+        let Some(k) = pak::parse_aes_key(&self.key_input) else {
+            self.error = Some("Invalid AES key — expected 32-byte hex (64 chars) or base64.".to_string());
+            return;
+        };
+        self.aes_key = Some(k);
+        // Pull what we need out of the current DiffView before replacing it.
+        let Some((bp, ap, blabel, alabel, changes_only, percent, group)) = self.diff.as_ref().and_then(|dv| {
+            Some((dv.before_path.clone()?, dv.after_path.clone()?, dv.before_label.clone(), dv.after_label.clone(), dv.changes_only, dv.percent, dv.group))
+        }) else {
+            return; // synthesized diff with no source paths (e.g. screenshot) — nothing to re-open
+        };
+        match (scan::analyze_with_key(&bp, self.aes_key.as_ref()), scan::analyze_with_key(&ap, self.aes_key.as_ref())) {
+            (Ok(b), Ok(a)) => {
+                let needs_key = b.needs_key || a.needs_key;
+                let warnings: Vec<String> = b.warnings.into_iter().chain(a.warnings).collect();
+                let mut dv = DiffView::build(blabel, b.files, alabel, a.files);
+                dv.before_path = Some(bp);
+                dv.after_path = Some(ap);
+                dv.needs_key = needs_key;
+                dv.warnings = warnings;
+                dv.changes_only = changes_only;
+                dv.percent = percent;
+                if group != dv.group {
+                    dv.group = group;
+                    dv.rebuild();
+                }
+                // Re-keying usually reveals a deeper tree; re-expand to a sensible default rather
+                // than staying clamped at the shallow keyless depth (but never above the real depth).
+                self.max_depth = self.max_depth.max(3).min(dv.depth_cap.max(1));
+                self.diff = Some(dv);
+                self.error = None;
+            }
+            (Err(e), _) | (_, Err(e)) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
     fn compare(&mut self) {
         let bp = rfd::FileDialog::new().add_filter("APK or snapshot", &["apk", "sqize"]).set_title("Pick BEFORE (baseline) APK").pick_file();
         let Some(bp) = bp else { return };
@@ -409,9 +481,15 @@ impl SqueezeApp {
         let Some(ap) = ap else { return };
         let bps = bp.to_string_lossy().to_string();
         let aps = ap.to_string_lossy().to_string();
-        match (scan::analyze(&bps), scan::analyze(&aps)) {
+        match (scan::analyze_with_key(&bps, self.aes_key.as_ref()), scan::analyze_with_key(&aps, self.aes_key.as_ref())) {
             (Ok(b), Ok(a)) => {
-                let dv = DiffView::build(file_name(&bps), b.files, file_name(&aps), a.files);
+                let needs_key = b.needs_key || a.needs_key;
+                let warnings: Vec<String> = b.warnings.into_iter().chain(a.warnings).collect();
+                let mut dv = DiffView::build(file_name(&bps), b.files, file_name(&aps), a.files);
+                dv.before_path = Some(bps);
+                dv.after_path = Some(aps);
+                dv.needs_key = needs_key;
+                dv.warnings = warnings;
                 self.max_depth = self.max_depth.min(dv.depth_cap.max(1));
                 self.diff = Some(dv);
                 self.analysis = None;
@@ -489,6 +567,12 @@ fn file_name(path: &str) -> String {
 
 fn name_no_ext(name: &str) -> String {
     name.rsplit_once('.').map(|(stem, _)| stem.to_string()).unwrap_or_else(|| name.to_string())
+}
+
+/// A source can be re-analyzed with a different AES key only if it's an APK — a `.sqize` snapshot
+/// holds no pak bytes, so a key can never change its (already-partial) contents.
+fn is_rekeyable(path: &str) -> bool {
+    !path.to_lowercase().ends_with(".sqize")
 }
 
 fn version_label(ui: &mut egui::Ui, status: &VersionStatus) {
@@ -645,6 +729,7 @@ impl SqueezeApp {
         let mut min_committed = false;
         let mut toggle_cat: Option<String> = None;
         let mut open_about = false;
+        let mut apply_key_clicked = false;
         let in_shot = self.screenshot.is_some();
 
         ctx.input(|i| {
@@ -780,6 +865,20 @@ impl SqueezeApp {
                 for w in &a.warnings {
                     ui.colored_label(egui::Color32::from_rgb(230, 190, 90), format!("\u{26a0} {w}"));
                 }
+                if a.needs_key && is_rekeyable(&a.apk_path) {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(230, 190, 90), "\u{1f512} Encrypted pak \u{2014} AES key:");
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.key_input)
+                                .hint_text("hex (64 chars) or base64")
+                                .desired_width(380.0),
+                        );
+                        let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Apply key").clicked() || submit {
+                            apply_key_clicked = true;
+                        }
+                    });
+                }
                 let node = current_node(&self.display_root, &self.nav);
                 let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click());
                 let pointer = resp.hover_pos().or_else(|| if in_shot { Some(resp.rect.center()) } else { None });
@@ -908,6 +1007,9 @@ impl SqueezeApp {
         if let Some(p) = open_path {
             self.open(&p);
         }
+        if apply_key_clicked {
+            self.apply_key();
+        }
     }
 
     fn show_diff(&mut self, ctx: &egui::Context, dark: bool) {
@@ -922,6 +1024,7 @@ impl SqueezeApp {
         let mut goto: Option<usize> = None;
         let mut drill: Option<Vec<usize>> = None;
         let mut swap = false;
+        let mut apply_key_diff_clicked = false;
 
         egui::TopBottomPanel::top("dtop").show(ctx, |ui| {
             ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
@@ -1003,6 +1106,26 @@ impl SqueezeApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let dv = self.diff.as_ref().unwrap();
+            for w in &dv.warnings {
+                ui.colored_label(egui::Color32::from_rgb(230, 190, 90), format!("\u{26a0} {w}"));
+            }
+            if dv.needs_key
+                && dv.before_path.as_deref().is_some_and(is_rekeyable)
+                && dv.after_path.as_deref().is_some_and(is_rekeyable)
+            {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::from_rgb(230, 190, 90), "\u{1f512} Encrypted pak \u{2014} AES key (re-compares both builds):");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.key_input)
+                            .hint_text("hex (64 chars) or base64")
+                            .desired_width(360.0),
+                    );
+                    let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Apply key").clicked() || submit {
+                        apply_key_diff_clicked = true;
+                    }
+                });
+            }
             let node = current_diff_node(&dv.tree, &dv.nav);
             let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click());
             let pointer = resp.hover_pos().or_else(|| if in_shot { Some(resp.rect.center()) } else { None });
@@ -1047,6 +1170,9 @@ impl SqueezeApp {
             if swap {
                 dv.swap();
             }
+        }
+        if apply_key_diff_clicked {
+            self.apply_key_diff(); // re-analyzes both sources with the entered key; replaces self.diff
         }
     }
 

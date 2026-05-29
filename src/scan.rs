@@ -25,6 +25,9 @@ pub struct Analysis {
     pub files: Vec<FileEntry>,
     pub root: Node,
     pub warnings: Vec<String>,
+    /// True if at least one pak's index was encrypted and we couldn't read it (no key, or the
+    /// supplied key was wrong) — the UI uses this to prompt for an AES key.
+    pub needs_key: bool,
 }
 
 /// `.sqize` snapshot format version. Bump on breaking changes; every field uses
@@ -62,6 +65,10 @@ pub struct Snapshot {
     pub loose_compressed_sum: u64,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// True if the snapshot is partial because an encrypted pak couldn't be read (no/wrong key) —
+    /// carried so diffs/reports against this `.sqize` know the footprint is undercounted.
+    #[serde(default)]
+    pub needs_key: bool,
     #[serde(default)]
     pub files: Vec<FileEntry>,
 }
@@ -88,6 +95,7 @@ pub fn save_snapshot(a: &Analysis, path: &str) -> Result<()> {
         loose_count: a.loose_count,
         loose_compressed_sum: a.loose_compressed_sum,
         warnings: a.warnings.clone(),
+        needs_key: a.needs_key,
         files: a.files.clone(),
     };
     let json = serde_json::to_string(&snap).context("serialize snapshot")?;
@@ -132,10 +140,16 @@ pub fn load_snapshot(path: &str) -> Result<Analysis> {
         files: snap.files,
         root,
         warnings,
+        needs_key: snap.needs_key,
     })
 }
 
+/// Analyze without an AES key (most call sites). Encrypted paks surface via `Analysis::needs_key`.
 pub fn analyze(apk_path: &str) -> Result<Analysis> {
+    analyze_with_key(apk_path, None)
+}
+
+pub fn analyze_with_key(apk_path: &str, key: Option<&[u8; 32]>) -> Result<Analysis> {
     if apk_path.to_lowercase().ends_with(".sqize") {
         return load_snapshot(apk_path);
     }
@@ -205,6 +219,7 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
     let mut pak_compressed_sum = 0u64;
     let mut pak_uncompressed_sum = 0u64;
     let mut pak_version: Option<u32> = None;
+    let mut needs_key = false;
 
     for (pname, pstart_in_obb, psize) in &paks {
         pak_total_stored = pak_total_stored.saturating_add(*psize);
@@ -212,14 +227,25 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
         // A single unreadable pak (encrypted, unsupported layout, corrupt) must not throw away the
         // loose files and the other paks we already parsed. Collect it as a warning and continue —
         // the same partial-success posture used for IoStore containers and newer snapshots.
+        // (No `.with_context` on read_index, so the EncryptedNeedsKey type survives for downcast.)
         let index = match (|| -> Result<pak::PakIndex> {
             let f = File::open(apk_path)?;
             let mut rr = RangedReader::new(f, pak_abs, *psize)?;
-            pak::read_index(&mut rr).with_context(|| format!("read pak index: {pname}"))
+            pak::read_index(&mut rr, key)
         })() {
             Ok(index) => index,
             Err(e) => {
-                warnings.push(format!("skipped pak {pname}: {e:#}"));
+                // needs_key is set ONLY for the two key-related typed errors, so a genuinely
+                // corrupt/unsupported (unencrypted) pak doesn't spuriously trigger the key prompt.
+                if e.downcast_ref::<pak::EncryptedNeedsKey>().is_some() {
+                    needs_key = true;
+                    warnings.push(format!("pak {pname}: index is encrypted — provide the AES key to include it"));
+                } else if e.downcast_ref::<pak::WrongKey>().is_some() {
+                    needs_key = true;
+                    warnings.push(format!("pak {pname}: could not read the decrypted index (wrong AES key or unsupported layout)"));
+                } else {
+                    warnings.push(format!("skipped pak {pname}: {e:#}"));
+                }
                 continue;
             }
         };
@@ -265,6 +291,7 @@ pub fn analyze(apk_path: &str) -> Result<Analysis> {
         files,
         root,
         warnings,
+        needs_key,
     })
 }
 

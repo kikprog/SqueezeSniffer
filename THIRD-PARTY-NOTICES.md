@@ -45,6 +45,8 @@ Built with these crates (each permissive — MIT and/or Apache-2.0):
 | image | MIT OR Apache-2.0 |
 | serde / serde_json | MIT OR Apache-2.0 |
 | anyhow | MIT OR Apache-2.0 |
+| aes / cipher (RustCrypto) | MIT OR Apache-2.0 |
+| base64 | MIT OR Apache-2.0 |
 | winresource (build) | MIT OR Apache-2.0 |
 
 The authoritative, full per-crate license texts can be regenerated from the dependency tree with:

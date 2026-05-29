@@ -1,7 +1,25 @@
 //! Headless CLI command implementations. `main` keeps the thin dispatch and the GUI /
 //! `--screenshot*` modes (which drive eframe); the actual command logic lives here.
 
-use crate::{file_name, logo, report, scan, treemap};
+use crate::{file_name, logo, pak, report, scan, treemap};
+
+/// Resolve an AES-256 key from `--key <hex|base64>`, `--key-file <path>`, or `$SS_AES_KEY`
+/// (in that order). Returns an error if a value was supplied but isn't a valid 32-byte key.
+fn aes_key(args: &[String]) -> anyhow::Result<Option<[u8; 32]>> {
+    // --key wins; else --key-file (a read failure is a hard error, not a silent fall-through);
+    // else $SS_AES_KEY.
+    let raw = match (flag_value(args, "--key"), flag_value(args, "--key-file")) {
+        (Some(k), _) => Some(k),
+        (None, Some(p)) => Some(std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("read --key-file {p}: {e}"))?),
+        (None, None) => std::env::var("SS_AES_KEY").ok(),
+    };
+    match raw {
+        Some(s) if !s.trim().is_empty() => pak::parse_aes_key(&s)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("invalid AES key (expected 32-byte hex or base64)")),
+        _ => Ok(None),
+    }
+}
 
 pub fn cmd_logos() -> anyhow::Result<()> {
     for (v, name) in [(0u8, "logo_a.png"), (1, "logo_b.png"), (2, "logo_c.png")] {
@@ -23,9 +41,13 @@ pub fn cmd_pack(args: &[String]) -> anyhow::Result<()> {
 
 pub fn cmd_report(args: &[String]) -> anyhow::Result<()> {
     let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: report <apk> [--top N] [--json <path>]"))?;
-    reject_unknown_flags(args, &["--top", "--json"])?;
+    reject_unknown_flags(args, &["--top", "--json", "--key", "--key-file"])?;
     let top = flag_value(args, "--top").and_then(|v| v.parse().ok()).unwrap_or(20);
-    let a = scan::analyze(apk)?;
+    let key = aes_key(args)?;
+    let a = scan::analyze_with_key(apk, key.as_ref())?;
+    for w in &a.warnings {
+        eprintln!("WARN: {w}");
+    }
     let r = report::build_report(&file_name(apk), &a.files, top);
     report::print_report(&r);
     let path = flag_value(args, "--json").unwrap_or_else(|| default_json(apk, "report"));
@@ -38,7 +60,7 @@ pub fn cmd_budget(args: &[String]) -> anyhow::Result<()> {
     let apk = args
         .get(2)
         .ok_or_else(|| anyhow::anyhow!("usage: budget <apk> --max <SIZE> [--max-type <type>=<SIZE> ...]"))?;
-    reject_unknown_flags(args, &["--max", "--max-type", "--json"])?;
+    reject_unknown_flags(args, &["--max", "--max-type", "--json", "--key", "--key-file"])?;
     let max_total = match flag_value(args, "--max") {
         Some(v) => Some(report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --max value: {v}"))?),
         None => None,
@@ -60,19 +82,29 @@ pub fn cmd_budget(args: &[String]) -> anyhow::Result<()> {
     if max_total.is_none() && max_type.is_empty() {
         anyhow::bail!("budget needs at least one limit: --max <SIZE> and/or --max-type <type>=<SIZE>");
     }
-    let a = scan::analyze(apk)?;
+    let key = aes_key(args)?;
+    let a = scan::analyze_with_key(apk, key.as_ref())?;
+    for w in &a.warnings {
+        eprintln!("WARN: {w}");
+    }
     let r = report::build_report(&file_name(apk), &a.files, 20);
     report::print_report(&r);
     let path = flag_value(args, "--json").unwrap_or_else(|| default_json(apk, "budget"));
     std::fs::write(&path, serde_json::to_string_pretty(&r)?)?;
     println!("\nwrote {path}");
     let violations = report::check_budget(&r, &report::Budget { max_total, max_type });
+    for v in &violations {
+        eprintln!("OVER BUDGET: {v}");
+    }
+    // An incomplete scan (an encrypted pak we couldn't read) can't certify a budget — the missing
+    // pak could blow it. Fail rather than print a misleading "budget OK".
+    if a.needs_key {
+        eprintln!("INCOMPLETE: an encrypted pak was not read — provide --key/--key-file for an APK, or re-create a partial .sqize from the APK with a key; budget cannot be certified");
+        std::process::exit(1);
+    }
     if violations.is_empty() {
         println!("budget OK");
     } else {
-        for v in &violations {
-            eprintln!("OVER BUDGET: {v}");
-        }
         std::process::exit(1);
     }
     Ok(())
@@ -85,17 +117,27 @@ pub fn cmd_diff(args: &[String]) -> anyhow::Result<()> {
     let after = args
         .get(3)
         .ok_or_else(|| anyhow::anyhow!("usage: diff <before.apk> <after.apk> [--fail-over <SIZE>] [--top N]"))?;
-    reject_unknown_flags(args, &["--fail-over", "--top", "--json"])?;
+    reject_unknown_flags(args, &["--fail-over", "--top", "--json", "--key", "--key-file"])?;
     let top = flag_value(args, "--top").and_then(|v| v.parse().ok()).unwrap_or(15);
-    let ba = scan::analyze(before)?;
-    let aa = scan::analyze(after)?;
+    let key = aes_key(args)?;
+    let ba = scan::analyze_with_key(before, key.as_ref())?;
+    let aa = scan::analyze_with_key(after, key.as_ref())?;
+    for w in ba.warnings.iter().chain(&aa.warnings) {
+        eprintln!("WARN: {w}");
+    }
     let dr = report::build_diff_report(&file_name(before), &ba.files, &file_name(after), &aa.files, top);
     report::print_diff_report(&dr);
     let path = flag_value(args, "--json").unwrap_or_else(|| format!("{}_vs_{}.diff.json", stem(before), stem(after)));
     std::fs::write(&path, serde_json::to_string_pretty(&dr)?)?;
     println!("\nwrote {path}");
     if let Some(v) = flag_value(args, "--fail-over") {
+        // Validate the limit first, so a typo'd value is reported even when the scan is incomplete.
         let limit = report::parse_size(&v).ok_or_else(|| anyhow::anyhow!("bad --fail-over value: {v}"))?;
+        // An incomplete scan can't certify a growth gate — a missing encrypted pak could hide growth.
+        if ba.needs_key || aa.needs_key {
+            eprintln!("INCOMPLETE: an encrypted pak was not read — provide --key/--key-file for an APK, or re-create a partial .sqize from the APK with a key; diff gate cannot be certified");
+            std::process::exit(1);
+        }
         // Compare as u64 (limit can exceed i64::MAX); only positive net growth can ever exceed a
         // non-negative byte limit, so `limit as i64` is never used (it could go negative and flip the gate).
         if dr.net_delta > 0 && dr.net_delta as u64 > limit {
@@ -107,17 +149,25 @@ pub fn cmd_diff(args: &[String]) -> anyhow::Result<()> {
 }
 
 pub fn cmd_snapshot(args: &[String]) -> anyhow::Result<()> {
-    let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: snapshot <apk> [out.sqize]"))?;
-    let out = args.get(3).cloned().unwrap_or_else(|| format!("{}.sqize", stem(apk)));
-    let a = scan::analyze(apk)?;
+    let apk = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: snapshot <apk> [out.sqize] [--key <hex|base64>]"))?;
+    let out = args.get(3).filter(|s| !s.starts_with("--")).cloned().unwrap_or_else(|| format!("{}.sqize", stem(apk)));
+    let key = aes_key(args)?;
+    let a = scan::analyze_with_key(apk, key.as_ref())?;
+    for w in &a.warnings {
+        eprintln!("WARN: {w}");
+    }
     scan::save_snapshot(&a, &out)?;
     let sz = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-    println!("wrote {out}  ({} files, {sz} bytes)", a.files.len());
+    // The .sqize records needs_key, so a partial snapshot stays flagged for later diffs/reports.
+    let partial = if a.needs_key { "  (PARTIAL — an encrypted pak was not read; provide --key)" } else { "" };
+    println!("wrote {out}  ({} files, {sz} bytes){partial}", a.files.len());
     Ok(())
 }
 
-pub fn cmd_summary(path: &str) -> anyhow::Result<()> {
-    let a = scan::analyze(path)?;
+pub fn cmd_summary(args: &[String]) -> anyhow::Result<()> {
+    let path = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: <apk> [--key <hex|base64>]"))?;
+    let key = aes_key(args)?;
+    let a = scan::analyze_with_key(path, key.as_ref())?;
     print_summary(&a);
     Ok(())
 }
