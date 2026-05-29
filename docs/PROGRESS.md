@@ -8,7 +8,7 @@
 - **v0.1.1 released (2026-05-29)** — multi-platform GitHub Release (Windows x64/ARM64, Linux x64 + `.deb`,
   macOS Intel/ARM), all CI green. Repo `github.com/kikprog/SqueezeSniffer` (private); history squashed to a
   clean initial commit; releases cut with **cargo-release** on a `v*` tag.
-- **v2.1 diff ✅, v2.2 grouping + filters ✅, v2.4 CLI ✅** — all on `main`.
+- **Post-v1 feature roadmap (step numbers, NOT app versions): diff ✅, grouping + filters ✅, CLI ✅** — all on `main`. App version stays small: **v0.1.1** released, **v0.1.2** next.
 - **Final artifact:** `target/release/squeezesniffer.exe` — ~**4.6 MB**, static MSVC CRT (no engine/DLLs),
   `logo.png` embedded as window + exe icon. `zip` trimmed to deflate-only (no C deps → ARM64 cross builds work).
 - **In-app release badge:** green ✓ up-to-date / yellow ↑ update / gray • unknown-or-private (drawn, not glyphs);
@@ -82,11 +82,11 @@
 - Unit tests added (6 passing): build_tree, initial_nav, join_mount, human formatting.
 - `.github/workflows/ci.yml` (build + test) and `release.yml` (tag `v*` → builds exe + GitHub Release).
 
-## v2 roadmap (built one at a time, each gated by user review)
-1. **Build-vs-build diff** — ✅ done (v2.1). Single `max(Before,After)` layout (positions never reshuffle, Swap is instant), per-asset deltas (grew/shrank/added/removed), changes-only + %/absolute toggles, two labeled pickers, header shows totals + net Δ.
-2. **Sibling grouping + filters** — ✅ done (v2.2). Group `.uasset`/`.uexp`/`.ubulk`/`.uptnl` per asset (on by default, toggle, dominant-part color, breakdown tooltip). Filters: **name search** (case-insensitive, separator-tolerant tokens, dims non-matches + auto-expands matched branches past the depth limit), **legend type toggle**, **min-size slider**. Bottom bar split into two rows. ("Color by compression ratio" was offered but not chosen — easy to add.)
+## Post-v1 feature roadmap (step numbers below are NOT app versions; the app stays v0.1.x)
+1. **Build-vs-build diff** — ✅ done (step 1). Single `max(Before,After)` layout (positions never reshuffle, Swap is instant), per-asset deltas (grew/shrank/added/removed), changes-only + %/absolute toggles, two labeled pickers, header shows totals + net Δ.
+2. **Sibling grouping + filters** — ✅ done (step 2). Group `.uasset`/`.uexp`/`.ubulk`/`.uptnl` per asset (on by default, toggle, dominant-part color, breakdown tooltip). Filters: **name search** (case-insensitive, separator-tolerant tokens, dims non-matches + auto-expands matched branches past the depth limit), **legend type toggle**, **min-size slider**. Bottom bar split into two rows. ("Color by compression ratio" was offered but not chosen — easy to add.)
 3. **Polish** — exe icon ✅, theme persist ✅. Per user (2026-05-29): keyboard nav **dropped** (low ROI vs the cost of making shortcuts discoverable); filter persistence **dropped**; window size/pos is **optional** and only with a safe fallback (restore size clamped to a minimum; restore position only if it lands on a connected monitor, else center the primary display).
-4. **CLI / headless report + size budget** — ✅ done (v2.4, brought forward). `report` (totals, by-type, top assets), `budget` (`--max`, repeatable `--max-type cat=SIZE`; exit 1 on overage for CI), `diff` (`--fail-over SIZE`). Human table + JSON sidecar (`--json` overrides path); size parsing (`50MB`/`1.5GB`/raw bytes). Windows GUI-subsystem binary re-attaches to the parent console so CLI output shows in a terminal (no-op when redirected/double-clicked).
+4. **CLI / headless report + size budget** — ✅ done (step 4, brought forward). `report` (totals, by-type, top assets), `budget` (`--max`, repeatable `--max-type cat=SIZE`; exit 1 on overage for CI), `diff` (`--fail-over SIZE`). Human table + JSON sidecar (`--json` overrides path); size parsing (`50MB`/`1.5GB`/raw bytes). Windows GUI-subsystem binary re-attaches to the parent console so CLI output shows in a terminal (no-op when redirected/double-clicked).
 - Format coverage (IoStore `.utoc/.ucas`, encrypted paks): still deferred.
 
 ## Next action
