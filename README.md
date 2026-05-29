@@ -44,8 +44,9 @@ index) — no extraction, no re-zip, no UnrealPak, no temp copies, no engine ins
 
 **Compare two builds**
 - `Compare…` lays both APKs on **one stable map** (sized by `max(before, after)`, so nothing
-  reshuffles) and colors each asset's delta — **grew / shrank / added / removed**; changes-only and
-  %/absolute toggles; instant **Swap**.
+  reshuffles) and colors each asset's delta — **grew / shrank / added / removed**. Grouping applies
+  here too (default on), so sibling parts diff as one asset; plus changes-only, %/absolute, depth, and
+  instant **Swap**.
 
 ![Diff mode](docs/diff.png)
 
